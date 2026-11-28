@@ -1886,11 +1886,11 @@ func GatewayStates(dc *core.DaemonConfig, rows []core.SnapshotRow) []core.GwStat
 		if g.Paused {
 			continue
 		}
-		serving, ntpUp := map[string]bool{}, false
+		serving, serviceUp := map[string]bool{}, false
 		for _, r := range rows {
 			if r.GroupID == g.GroupID && r.Local {
 				serving[r.AF] = r.State == "active" || r.State == "forward"
-				ntpUp = ntpUp || r.ServiceUp
+				serviceUp = serviceUp || r.ServiceUp
 			}
 		}
 		ok := true
@@ -1902,7 +1902,7 @@ func GatewayStates(dc *core.DaemonConfig, rows []core.SnapshotRow) []core.GwStat
 				ok = false
 			}
 		}
-		if !ntpUp {
+		if !serviceUp {
 			ok = false
 		}
 		out = append(out, core.GwState{GroupID: g.GroupID, Serving: ok})

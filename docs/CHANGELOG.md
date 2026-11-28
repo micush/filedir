@@ -1,5 +1,20 @@
 # Changelog
 
+## [v122] - 2026-11-28 — help text left from NTP Director
+
+### Fixed
+- **Help text left from NTP Director:**
+  - Monitor ▸ Gateways said each node answers "NTP" on the address. It now says the node's MCP and web listener does, which is what the Service column shows.
+  - The certificate help said the certificate is used for NTS (Configure ▸ NTP ▸ Security), a page FileDirector does not have. It now says the certificate is used on every gateway address, by MCP and the files site.
+- In `internal/cluster/clusternet.go`, a variable named `ntpUp` (from the same fork) is now `serviceUp`. Nothing behaves differently.
+- The other NTP mentions in the help are correct and stay: keeping the nodes' clocks in step, and the `ntp` keyword of the capture filter.
+
+### Verified
+- gofmt, `go build`, `go vet ./...`, `go test -race -count=1 ./...`, `CGO_ENABLED=0 go vet ./...` and `CGO_ENABLED=0 go test ./...`, builds for linux amd64, arm64, arm, 386 and riscv64, `node --check` of every script.
+
+### Not verified
+- Not opened in Chromium: only help text changed, and the help tests (coverage, field hints) pass.
+
 ## [v121] - 2026-11-28 — the virtual-MAC Test button and tooltip work again
 
 ### Fixed
