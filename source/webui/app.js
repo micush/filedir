@@ -5473,16 +5473,21 @@
       }
       return out;
     }
-    function draw(r) {
+    // partial: r holds this node only (status?local=1), drawn at once while the other nodes are still being asked, so the page is never
+    // blank while a far node is slow to answer; the full status replaces it when it comes
+    function draw(r, partial) {
       clear(box);
       const nodeName = (x) => x.name || x.node;   // every card lists the nodes by name
       const nodes = (r.nodes || []).slice().sort((x, y) => nodeName(x).localeCompare(nodeName(y), undefined, { numeric: true, sensitivity: "base" }));
       shownNodes = nodes;
       const now = Date.now();
-      for (const n of nodes) speedKnown.set(n.node, { node: n.node, name: n.name, folders: n.folders, seen: now });
-      for (const [k, v] of speedKnown) if (now - v.seen > 180000) speedKnown.delete(k);
-      const key = knownNodes().map((n) => n.node + (n.name || "") + n.folders.length).join("|");
-      if (key !== speedKey) { speedKey = key; drawSpeed(); }   // not every poll: a menu that is open would close
+      if (partial) { if (speedKey === null) speed.replaceChildren(h("div", { class: "muted" }, "Asking the other nodes…")); }
+      else {
+        for (const n of nodes) speedKnown.set(n.node, { node: n.node, name: n.name, folders: n.folders, seen: now });
+        for (const [k, v] of speedKnown) if (now - v.seen > 180000) speedKnown.delete(k);
+        const key = knownNodes().map((n) => n.node + (n.name || "") + n.folders.length).join("|");
+        if (key !== speedKey) { speedKey = key; drawSpeed(); }   // not every poll: a menu that is open would close
+      }
       const pies = diskPies(nodes); diskCard.hidden = !pies.length; disk.replaceChildren(...pies);
       if (!nodes.some((n) => n.folders.length)) { box.append(h("div", { class: "empty" }, "No folders are set up. Add one under Configure ▸ Folders.")); }
       else {
@@ -5494,21 +5499,26 @@
           for (const f of n.folders) rows.push(h("tr", { tabindex: "0", "aria-label": (n.name || n.node) + " " + f.id,
             oncontextmenu: rowMenu([["Open in Files", () => { state.prefill.files = f.id; selectTab("files"); }], ["Copy path", () => { try { navigator.clipboard.writeText(f.path); } catch (_) { /* not allowed */ } }]]) },
             h("td", {}, f.id), h("td", { class: "mono", title: f.path }, f.path), h("td", { class: "num" }, count(f.files)), h("td", { class: "num" }, count(f.dirs)),
-            h("td", { class: "num" }, f.conflicts ? count(f.conflicts) : ""), h("td", {}, ago(f.scanned)), h("td", {}, syncWord(f, nodes.length > 1))));
+            h("td", { class: "num" }, f.conflicts ? count(f.conflicts) : ""), h("td", {}, ago(f.scanned)), h("td", {}, syncWord(f, partial || nodes.length > 1))));
         }
         box.append(h("div", { class: "scroll" }, h("table", { class: "fstat" },
           h("thead", {}, h("tr", {}, ["Folder", "Path", "Files", "Folders", "Conflicts", "Scanned", "Sync"].map((t, i) => h("th", { class: i >= 2 && i <= 4 ? "num" : "" }, t)))),
           h("tbody", {}, rows))));
       }
-      for (const e of r.node_errors || []) box.append(h("div", { class: "notice bad" }, "Node " + e.node + " did not answer: " + e.error));
+      for (const e of r.node_errors || []) box.append(h("div", { class: "bad-text" }, "Node " + e.node + " did not answer: " + e.error));
+      if (partial) return;   // replication needs every node: keep what the last full status showed
       if (nodes.length > 1 && nodes.some((n) => n.folders.length)) { const tc = trafficCharts(nodes); rep.replaceChildren(...replication(nodes), ...(tc.length ? [h("div", { class: "traffic-row" }, tc)] : [])); repCard.hidden = false; } else { rep.replaceChildren(); repCard.hidden = true; }
     }
+    let full = false;   // a full status (every node) has been drawn since the page was opened
     async function load() {
       const my = ++seq;
-      try { const r = (await api("GET", "/api/files/status")).data; if (my === seq) { clear(status); const sx = [...box.querySelectorAll(".scroll")].map((el) => el.scrollLeft); draw(r); box.querySelectorAll(".scroll").forEach((el, i) => { el.scrollLeft = sx[i] || 0; }); } } catch (e) { fail(status)(e); }   // the page is redrawn every few seconds: a table that was scrolled stays where it was
+      if (!full) {   // this node's own part first: it needs no other node, so it comes at once
+        api("GET", "/api/files/status?local=1").then((x) => { if (my === seq && !full) draw(x.data, true); }).catch(() => { /* the full status says why */ });
+      }
+      try { const r = (await api("GET", "/api/files/status")).data; if (my === seq) { full = true; clear(status); const sx = [...box.querySelectorAll(".scroll")].map((el) => el.scrollLeft); draw(r); box.querySelectorAll(".scroll").forEach((el, i) => { el.scrollLeft = sx[i] || 0; }); } } catch (e) { fail(status)(e); }   // the page is redrawn every few seconds: a table that was scrolled stays where it was
     }
     return {
-      mount(main) { speedKey = null; status = h("div", { "aria-live": "polite" }); box = h("div", {}); rep = h("div", {}); speed = h("div", { class: "speedtest" }); repCard = section("Replication", rep); speedCard = section("Speed test", speed); repCard.hidden = true; disk = h("div", { class: "disks" }); diskCard = section("Disk space", disk); diskCard.hidden = true; main.append(status, section("Files", box), diskCard, repCard, speedCard); load(); },
+      mount(main) { speedKey = null; full = false; status = h("div", { "aria-live": "polite" }); box = h("div", {}); rep = h("div", {}); speed = h("div", { class: "speedtest" }); repCard = section("Replication", rep); speedCard = section("Speed test", speed); repCard.hidden = true; disk = h("div", { class: "disks" }); diskCard = section("Disk space", disk); diskCard.hidden = true; main.append(status, section("Files", box), diskCard, repCard, speedCard); load(); },
       async poll() { await load(); },
       poll_ms: 5000,
     };

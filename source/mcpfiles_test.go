@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func mcpFilesEnv(t *testing.T, acl string) (*webEnv, func(string, string) (string, bool), string) {
@@ -149,3 +150,58 @@ func TestMCPFilesWriteNeedsReadWrite(t *testing.T) {
 }
 
 func jb(v any) []byte { b, _ := json.Marshal(v); return b }
+
+// A read-only caller (an ACL entry without rw, or a read-only key) reads everything in the synced folders: the status, listings,
+// file contents, the trash and a download link all answer, and only the tools that change something are refused.
+func TestMCPFilesReadOnlyCanRead(t *testing.T) {
+	_, call, root := mcpFilesEnv(t, "127.0.0.0/8")
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "sub", "a.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fdSvc.reconcile()
+	fdSvc.mu.Lock()
+	fs := make([]*fdFolder, 0, len(fdSvc.folders))
+	for _, f := range fdSvc.folders {
+		fs = append(fs, f)
+	}
+	fdSvc.mu.Unlock()
+	for _, f := range fs {
+		f.rescan()
+	}
+	for i := 0; ; i++ { // the rescan runs in the background
+		if txt, _ := call("files_list", `{"folder":"docs","path":"sub"}`); strings.Contains(txt, "a.txt") || i == 100 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	for _, c := range []struct{ tool, args, want string }{
+		{"files_status", `{}`, `"docs"`},
+		{"files_list", `{"folder":"docs"}`, `"sub"`},
+		{"files_list", `{"folder":"docs","path":"sub"}`, `"a.txt"`},
+		{"files_read", `{"folder":"docs","path":"sub/a.txt"}`, `hello`},
+		{"files_trash", `{"folder":"docs"}`, ``},
+		{"files_download_url", `{"folder":"docs","path":"sub/a.txt"}`, `"url"`},
+	} {
+		txt, bad := call(c.tool, c.args)
+		if bad || strings.Contains(txt, "read-only") || !strings.Contains(txt, c.want) {
+			t.Errorf("%s %s as a read-only caller: %s", c.tool, c.args, txt)
+		}
+	}
+	for _, c := range []struct{ tool, args string }{
+		{"files_write", `{"folder":"docs","path":"b.txt","content":"x"}`},
+		{"files_mkdir", `{"folder":"docs","path":"new"}`},
+		{"files_delete", `{"folder":"docs","path":"sub/a.txt"}`},
+		{"files_move", `{"folder":"docs","path":"sub/a.txt","to":"c.txt"}`},
+		{"files_upload_url", `{"folder":"docs","path":"d.txt"}`},
+	} {
+		if txt, bad := call(c.tool, c.args); !bad || !strings.Contains(txt, "read-only") {
+			t.Errorf("%s was not refused for a read-only caller: %s", c.tool, txt)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "sub", "a.txt")); err != nil || string(b) != "hello\n" {
+		t.Fatalf("the file changed: %q %v", b, err)
+	}
+}
