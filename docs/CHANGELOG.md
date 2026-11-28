@@ -1,5 +1,99 @@
 # Changelog
 
+## [v119] - 2026-11-28 — the empty placeholder files and a stale nested copy are gone
+
+### Removed
+- **Every emptied placeholder file, a one-time exception approved by the owner** to the rule that a file is never deleted from the tree. That is 166 files, all from before the fork and holding nothing but `package` and a comment:
+  - 33 in `source/` (18 source files and 15 tests: `devices.go`, `devraw.go`, `downstream.go`, `apiroutes.go`, `answercache.go`, `mcpnettools.go` and the rest of the device inventory)
+  - the whole `source/device/` package (130 files)
+  - `source/tools/devprobe/` (an empty `main` and an empty `lab.json.example`)
+- **A stale nested copy of the project, `filedir/filedir/`, at v91:** 541 files and 5.7 MB, left by an old archive extracted over the tree. Nothing built or read it, but it was packed into every archive since, v117 and v118 included.
+- `source/` goes from 514 files to 348, and the whole tree from 1,070 files to 363.
+
+### Upgrading to this version
+- **The Upgrade page, `--update-upload` and `--update-push`** unpack each release into a fresh directory (`ExtractSource`: `source.new`, then a rename), so nothing is left behind and nothing needs doing.
+- **By hand, with `install.sh`:** extract into an empty directory. Extracting over a v116 to v118 tree also builds: the files left behind are the same empty placeholders, and they compile. Extracting over an older tree, from before the placeholders were emptied, can leave real code that does not build (`go build failed`).
+- **The rule in CLAUDE.md is unchanged:** the next release that drops a file empties it again.
+
+### Verified
+- gofmt, `go build`, `go vet ./...`, `go test -race -count=1 ./...`, `CGO_ENABLED=0 go vet ./...` and `CGO_ENABLED=0 go test ./...`, builds for linux amd64, arm64, arm, 386 and riscv64; `node --check` of every file in webui/.
+- No `.go` file is left that holds only a package line and comments. Nothing in the tree (the Go code, `install.sh`, `get.sh`, the docs) refers to `source/device`, `tools/devprobe` or the nested copy.
+
+## [v118] - 2026-11-28 — MCP describes filedir, not a syslog collector; logdir leftovers removed
+
+### Fixed
+- **The MCP instructions described another product.** Every client that connected was told filedir is "a clustered, highly available syslog collector" and to start with `logs_stats`, `logs_search` and `logs_tail`. Those tools do not exist here: they were left over from the logdir fork. An assistant that followed the instructions found nothing, or gave up on the files. The instructions now describe file sync. They say to start with `files_status`, then `files_list`, `files_read`, `files_download_url` and `files_trash`, with `list_nodes` and `get_topology` for the cluster. A read-only caller is told which tools it has and that the ones that change files are not offered. The comment at the top of `mcp.go` is corrected too.
+- **`filedir.conf.example` did not load** (`json: unknown field "flow"`). QUICKSTART.md and the installer tell people to copy it as their config, so a new install that did that would not start. Its `settings.flow.exporters` block (from flowdir) is replaced by a `settings.files` block with one synced folder.
+
+### Removed (dead code from logdir/flowdir)
+- **Topology: the Filter box and the drawing of senders.** The map drew the syslog senders heard on a gateway's addresses, as squares under the circle, and the Filter box in the top bar filtered them. filedir has no collector, so the list was always empty, and the box filtered nothing but still took the keyboard focus whenever a gateway was opened. About 100 lines were removed from `app.js`: `exportersOf`, the sender labels and tooltips, the square and small-dot layouts with their hover card, `focusTopoFilter`, and `DOT_DEFAULT` and `EXP_*`. The matching rules in `style.css` (`.dotsq`, `.hovcard`, `.edge.thin`, `.tbfilter`) went too. The map's size now comes from the circle, the nodes and the anycast pills only.
+- `senderPick` and `QCHARTS` in `app.js`: both left from the logdir Senders page, and neither was read.
+- **The `log_listen` and `log_dir` settings** of the log collector. They were validated, but nothing used them. A config file that still has them loads, and the keys are not written back (`TestOldLogCollectorKeysLoad`).
+- `/api/logs` in the node picker's relay list: nothing answers it here. Monitor ▸ Log uses `/api/log`, which stays relayable. `TestProxyRelaysLogCalls` now checks both.
+- **`migrateOldSettings`:** its comment described turning old devices into `settings.flow.exporters`, which it does not do. The comment now says what it does. The device list it decoded and never used is gone.
+
+### Not changed, on purpose
+- The `device/` package (130 files) and the 15 emptied files in `source/` stay, because of the rule that a file is never deleted from the tree. They are already empty (`package` and one comment each), cost nothing at run time, and protect an update that copies this tree over an older one.
+- The syslog *forwarding* (Configure ▸ Settings ▸ Daemon Log, `--syslog*`, `syslog.go`) is a live feature, not a leftover: it sends filedir's own log to a syslog server.
+
+### Verified
+- gofmt, `go build`, `go vet ./...`, `go test -race -count=1 ./...`, `CGO_ENABLED=0 go vet ./...` and `CGO_ENABLED=0 go test ./...`, builds for linux amd64, arm64, arm, 386 and riscv64; `node --check` of every file in webui/.
+- New tests:
+  - `TestMCPInstructionsNameRealTools`: for read-only and read-write callers, the instructions say file sync, never say syslog, and every tool name in them is in that caller's `tools/list`.
+  - `TestExampleConfigLoads`: `filedir.conf.example` loads and validates.
+  - `TestOldLogCollectorKeysLoad`.
+  - The reworked `TestProxyRelaysLogCalls`.
+- **Live**, with a real daemon (PAM sign-in, one gateway on a subnet this host is not on) in headless Chromium, light and dark:
+  - Topology draws the gateway circle and the node with no Filter box and no script errors.
+  - Monitor ▸ Files opens with no script errors.
+  - The daemon starts on the corrected example config (`--show-config`).
+- The test user, the groups (including the `filedir-ro` group the daemon made as root) and `/etc/pam.d/filedir` were removed afterwards.
+
+### Not verified
+- Topology with anycast addresses and several nodes was not drawn live. The layout code for them is unchanged; only the part below the circle went.
+
+## [v117] - 2026-11-28 — Monitor ▸ Files no longer blank while a far node is slow
+
+### Fixed
+- **Monitor ▸ Files was blank (empty Files and Speed test cards) while any node was slow to answer.** The page drew nothing until `/api/files/status` came back, and that call waits for every node: up to 15 s per node and 20 s in all. On a long link (Phoenix to Noida, about 270 ms with spikes past 1 s), a node that missed a cluster poll ("context deadline exceeded" on Monitor ▸ Cluster) left the page empty for that whole time. Now the page first draws this node's own folders from `status?local=1`, which asks no other node, and shows "Asking the other nodes…" in the Speed test card. The full status replaces that when it comes. Later polls keep the last full view until the next one arrives, so the page never falls back to the partial one. The Replication card keeps what the last full status showed.
+- A node that did not answer is now listed in plain red text under the Files table, not in a red box (the no-banners rule).
+
+### Added
+- `TestMCPFilesReadOnlyCanRead`: a read-only MCP caller can use `files_status`, `files_list` (top and a subfolder), `files_read`, `files_trash` and `files_download_url`, and is refused `files_write`, `files_mkdir`, `files_delete`, `files_move` and `files_upload_url`, with the file left unchanged. This was checked because a read-only netdir account was refused when it tried to list a filedir's tools. filedir answers those reads to a read-only key; the refusal ("This account is read-only…") came from the calling side. No filedir change was needed for it.
+
+### Verified
+- gofmt, `go build`, `go vet ./...`, `go test -race -count=1 ./...`, `CGO_ENABLED=0 go vet ./...` and `CGO_ENABLED=0 go test ./...`, builds for linux amd64, arm64, arm, 386 and riscv64; `node --check` of every file in webui/.
+- A jsdom run of the real `app.js` with `/api/files/status` held back: the folder rows and the Speed test card's text show at once, without "(single node)". When the full answer comes, both nodes, the speed-test controls and the plain-red node error appear. A later slow poll keeps the full view and does not ask `local=1` again.
+- `TestMCPFilesReadOnlyCanRead` 5 times with `-race`.
+- Through a live netdir (read-write key) against a live v116 two-node filedir: `files_status` and the tool list answered.
+
+### Not verified
+- Not opened in Chromium (light and dark); the change adds no new styles (it uses the existing `muted` and `bad-text` classes).
+- Not run against a real slow peer; the slow answer was simulated in jsdom.
+
+## [v116] - 2026-11-26 — BGP: AS Prepend from 0 to 8, and BFD on or off
+
+### Changed
+- **AS Prepend is a drop-down from 0 to 8** (Anycast ▸ BGP, was a tick box that prepended three times). **0 (off)** is the default; 1 to 8 add the local AS that many more times to every anycast announcement (`set as-path prepend ASN …` in both outbound route-maps), so several backup nodes can be given an order. Kept as `as_prepend_count` in the node's config, written only when not 0: a config that does not use it stays readable by v115 and before, but one that does is refused by them (they refuse keys they do not know), so update every node you set it on before going back. A config with the old `"as_prepend": true` reads as 3 (what on did) and is written back with the new key only. CLI: `--as-prepend 0-8` (`on` and `off` still work, as 3 and 0); `--bgp` prints the number.
+- `--bgp` and the other BGP commands print the daemon's answer fresh: a setting the answer leaves out (because it is the default) no longer shows the value from before the change.
+
+### Added
+- **BFD: Yes or No**, beside AS Prepend. **Yes** (the default, as before) runs BFD to every neighbor (`neighbor … bfd`); **No** leaves those lines out of `frr.conf`, for a router that does not run BFD. Kept as `bfd_off`, written only when No (the same rule for older versions as above); the earlier `bfd` key does not turn it off. CLI: `--bfd yes|no`; `--bgp` says *BFD on every neighbor* or *BFD off*.
+- Help ▸ Anycast: both fields, the backup steps and the command line.
+- Both apply when saved: `frr.conf` is rewritten and FRR reloaded, with the BGP sessions kept (no daemon is switched on or off). Without `frr-reload.py` (package `frr-pythontools`) FRR is restarted instead, as for any BGP change, and the sessions drop for a few seconds.
+
+### Fixed
+- `pathname_test.go` called a `pathNameOK` that the source did not have, so the package's tests did not build. Added it (`netutil.go`: one path element, 1 to 64 of letters, digits, `.`, `-`, `_` and `:`, never `.` or `..`); no existing caller changed.
+
+### Verified
+- gofmt, `go build`, `go vet ./...`, `go test -race -count=1 ./...`, `CGO_ENABLED=0 go test ./...`, builds for linux amd64, arm64, arm, 386 and riscv64; `node --check` of every file in webui/.
+- New tests: `TestRenderFRRASPrepend` (1, 3 and 8 times in both outbound route-maps, none by default, inbound unchanged); `TestBGPPrependCount` (0 to 8 accepted, -1, 9 and 100 refused, old `as_prepend: true` reads as 3 and is written back as `as_prepend_count`, the new key wins over the old); `TestRenderFRRBFD` (on by default for every neighbor, off leaves no `bfd` line, an old `bfd: false` does not turn it off, the default is not written).
+- The GUI and CLI code is the same as logdir v44's, which was checked live in Chromium (light and dark) and from the command line.
+
+### Not verified
+- Not run against FRR (not installed here): the route-maps and neighbor lines are checked in the generated `frr.conf` only. FRR's bfdd keeps running with BFD set to No (it serves OSPF too); it just has no BGP sessions.
+- Not opened in a browser for this product.
+
 ## [115] - 2026-11-25 — WebDAV at `/dav`, PAM service lookup, README
 
 ### Fixed

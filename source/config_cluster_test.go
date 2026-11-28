@@ -34,3 +34,29 @@ func TestNTPBlockRefused(t *testing.T) {
 		t.Fatalf("the settings block was not read: %v %+v", err, dc.Settings)
 	}
 }
+
+// log_listen and log_dir were the log collector's settings (logdir).  A file that still has them loads, and they are not written back.
+func TestOldLogCollectorKeysLoad(t *testing.T) {
+	var dc DaemonConfig
+	if err := json.Unmarshal([]byte(`{"groups":[],"log_listen":["0.0.0.0"],"log_dir":"/var/lib/filedir/logs"}`), &dc); err != nil {
+		t.Fatalf("an old config with log_listen and log_dir: %v", err)
+	}
+	if err := dc.Validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	b, _ := json.Marshal(&dc)
+	if strings.Contains(string(b), "log_listen") || strings.Contains(string(b), "log_dir") {
+		t.Fatalf("written back: %s", b)
+	}
+}
+
+// filedir.conf.example is what QUICKSTART.md and the installer tell people to copy as their config: it must load and validate.
+func TestExampleConfigLoads(t *testing.T) {
+	dc, err := loadConfig("filedir.conf.example")
+	if err != nil {
+		t.Fatalf("filedir.conf.example does not load: %v", err)
+	}
+	if err := dc.Validate(); err != nil {
+		t.Fatalf("filedir.conf.example does not validate: %v", err)
+	}
+}

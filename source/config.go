@@ -499,21 +499,12 @@ func defaultSettings() Settings { return Settings{} }
 var retiredSettingsKeys = []string{"devices", "device_credentials", "device_check_s", "device_facts_min", "device_live_check_s",
 	"device_live_facts_min"}
 
-// migrateOldSettings makes a settings object written by an older release readable: the retired device keys are dropped, and
-// what the old release accepted flows from (the addresses of its devices and settings.flow.sources) becomes settings.flow.exporters,
-// so an upgrade keeps receiving from the same senders.
+// migrateOldSettings makes a settings object written by an older release readable: the retired device keys are dropped, and so
+// are the device limits on MCP keys and access-list entries and the privacy page's secret words.
 func migrateOldSettings(b []byte) []byte {
 	var raw map[string]json.RawMessage
 	if json.Unmarshal(b, &raw) != nil {
 		return b
-	}
-	var old []struct {
-		Name    string `json:"name"`
-		Address string `json:"address"`
-	}
-	_, hadDevices := raw["devices"]
-	if hadDevices {
-		_ = json.Unmarshal(raw["devices"], &old)
 	}
 	changed := false
 	for _, k := range retiredSettingsKeys {
@@ -649,12 +640,6 @@ type DaemonConfig struct {
 	// DNSReg is this node's registration of its own addresses in DNS by dynamic update (see dnsreg.go), per node, never
 	// replicated.  Nil when never used: no "dns_register" key.
 	DNSReg *DNSRegConfig `json:"dns_register,omitempty"`
-	// LogListen are the addresses this node's syslog collector listens on besides the gateways' addresses ("0.0.0.0" takes every
-	// address of the node).  Per node, never replicated: the addresses are this host's own.  See ld_collector.go.
-	LogListen []string `json:"log_listen,omitempty"`
-	// LogDir is the folder the log segments are kept in (default: "logs" in the state directory).  Per node, never replicated: the
-	// path is this host's own.  Read when the daemon starts.  See ld_store.go.
-	LogDir string `json:"log_dir,omitempty"`
 	// SNMP is this node's snmpd settings (see snmp.go).  A pointer with omitempty so a config that never used SNMP has no
 	// "snmp" key and older versions still read it.  Local to the node, never replicated.
 	SNMP *SNMPConfig `json:"snmp,omitempty"`
@@ -698,6 +683,7 @@ func (dc *DaemonConfig) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &a); err != nil {
 		return err
 	}
+	// log_listen and log_dir were the log collector's (logdir); a file that still has them loads, and they are not written back.
 	// A missing "groups" key means the default group; an explicit empty list
 	// really is "no gateways" (what deleting the last canvas produces).
 	var probe struct {
@@ -885,14 +871,6 @@ func (dc *DaemonConfig) Validate() error {
 		}
 		if dc.DNSReg.empty() {
 			dc.DNSReg = nil
-		}
-	}
-	if err := validLogDir(dc.LogDir); err != nil {
-		return err
-	}
-	for _, a := range dc.LogListen {
-		if _, err := netip.ParseAddr(a); err != nil {
-			return fmt.Errorf("log_listen: %q is not an address", a)
 		}
 	}
 	return dc.Cluster.Validate()
@@ -1228,14 +1206,4 @@ func (dc *DaemonConfig) snmpSettings() SNMPConfig {
 		c.Location = dc.SNMP.Location
 	}
 	return c
-}
-
-func validLogDir(d string) error {
-	if d == "" {
-		return nil
-	}
-	if strings.ContainsRune(d, 0) || !filepath.IsAbs(d) || filepath.Clean(d) == "/" {
-		return fmt.Errorf("log_dir: %q must be an absolute path to a folder (not /)", d)
-	}
-	return nil
 }

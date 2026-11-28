@@ -202,3 +202,26 @@ func requireGateTools(t *testing.T, post func(string, ...string) (int, map[strin
 		}
 	}
 }
+
+// The instructions a client gets when it connects describe filedir as it is: the files tools, none of the log collector's.
+func TestMCPInstructionsNameRealTools(t *testing.T) {
+	for _, acl := range []string{"127.0.0.0/8", "127.0.0.0/8 rw"} {
+		_, post := mcpEnv(t, acl)
+		_, m := post(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
+		res, _ := m["result"].(map[string]any)
+		ins, _ := res["instructions"].(string)
+		_, lm := post(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+		have := map[string]bool{}
+		for _, n := range toolNames(t, lm) {
+			have[n] = true
+		}
+		if !strings.Contains(ins, "file sync") || strings.Contains(ins, "syslog") {
+			t.Fatalf("%s: %s", acl, ins)
+		}
+		for _, w := range strings.FieldsFunc(ins, func(r rune) bool { return !(r == '_' || r >= 'a' && r <= 'z') }) {
+			if strings.Contains(w, "_") && !have[w] {
+				t.Errorf("%s: the instructions name %s, which this caller is not offered", acl, w)
+			}
+		}
+	}
+}

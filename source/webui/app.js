@@ -120,8 +120,6 @@
     return el;
   }
   const clear = (el) => { while (el.firstChild) el.removeChild(el.firstChild); return el; };
-  const DOT_DEFAULT = 36;   // Topology: a gateway with more senders than this draws each as a small square
-  const EXP_SEEN = 900, EXP_QUIET = 300, EXP_LATE = 600;   // Topology: an sender is drawn while its last message is at most EXP_SEEN seconds old: green, amber after EXP_QUIET, red after EXP_LATE
   // A filter box: words must all match (AND, also written out); OR makes alternatives; a ! before a word (!dns), or NOT, means "does not match".
   // "phx AND !dns" and "phx !dns" both find what has phx and not dns; "phx OR sea" finds either.  `match(test)` asks test(word) for each word.
   function parseFilter(text) {
@@ -743,17 +741,6 @@
     renderTopbar();
   }
 
-  // The filter box takes the focus when a gateway's drawing is opened, and again for each gateway picked in the sidebar, but not from another
-  // box being typed in or an open dialog, and never again for the same gateway (the drawing and the bar are redrawn all the time).
-  function focusTopoFilter(gid) {
-    if (state.topoFocusGid === gid) return;
-    const f = document.querySelector("input.cv-filter");
-    if (!f) return;
-    state.topoFocusGid = gid;
-    const ae = document.activeElement;
-    if (document.querySelector("dialog[open]") || (ae && ae !== f && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName))) return;
-    f.focus();
-  }
   function renderTopbar() {
     const bar = document.getElementById("topbar");
     if (!bar) return;
@@ -767,12 +754,6 @@
     bar.dataset.view = JSON.stringify(view);
     clear(bar);
     const rows = [];
-    if (state.tab === "topology") {   // the filter of the Topology map sits at the left of the bar, level with the node picker
-      const fin = h("input", { type: "text", class: "cv-filter", value: state.topoFilter || "", placeholder: "Filter", autocomplete: "off", spellcheck: "false", "aria-label": "Filter",
-        oninput: () => { state.topoFilter = fin.value; if (state.onTopoFilter) state.onTopoFilter(); } });
-      rows.push(h("div", { class: "tbrow tbfilter" }, fin));
-      setTimeout(() => focusTopoFilter(state.topo.gid), 0);   // once for each gateway: later redraws of the bar never take the focus from what is being typed
-    } else state.topoFocusGid = null;
     if (state.nodes.length >= 2) {
       const sel = h("select", { id: "node-pick", "aria-label": "Node to configure and monitor", onchange: (e) => setTarget(e.target.value || null) });
       const self = selfNode();
@@ -940,35 +921,6 @@
       const mid = r === undefined ? [] : Array(Math.max(0, 8 - L.length - R.length)).fill("0");
       return [...L, ...mid, ...R].map((x) => String(parseInt(x || "0", 16))).join(":");
     };
-    // The senders drawn on a gateway: the ones heard from lately (on any node) whose messages came in on one of its addresses, one entry for each,
-    // however many nodes hear it.  The daemon's node status lists every sender with the addresses it sends to (/api/logs/senders).
-    function exportersOf(g) {
-      const mine = new Set([g.vip4, g.vip6, ...(g.extra_vips || [])].filter(Boolean).map(addrKey));
-      const now = Date.now() / 1000, by = new Map();
-      for (const e of cv.exp || []) {
-        const to = (e.to || []).filter((a) => mine.has(addrKey(a)));
-        if (!to.length || now - e.last_seen > EXP_SEEN) continue;
-        let x = by.get(e.addr);
-        if (!x) { x = { addr: e.addr, name: e.name || "", host: e.host || "", rev: e.rev || "", rdns: e.rdns || "", format: e.via || "?", last: 0, first: 0, to: new Set(), nodes: new Set(), records: 0, datagrams: 0, rate: 0 }; by.set(e.addr, x); }
-        for (const a of to) x.to.add(a);
-        if (!x.host && e.host) x.host = e.host;
-        if (!x.rev && e.rev) { x.rev = e.rev; x.rdns = e.rdns || ""; }
-        if (e.node) x.nodes.add(e.node);
-        x.last = Math.max(x.last, e.last_seen); x.first = x.first ? Math.min(x.first, e.first_seen) : e.first_seen;
-        x.records += e.messages || 0; x.datagrams += e.bytes || 0;
-        if (e.last_seen >= x.last) x.format = e.via || x.format;
-      }
-      const out = [...by.values()];
-      for (const x of out) x.status = now - x.last > EXP_LATE ? "bad" : now - x.last > EXP_QUIET ? "warn" : "ok";
-      return out.sort((a, b) => String(expLabel(a)).localeCompare(String(expLabel(b)), undefined, { numeric: true }));
-    }
-    // the top line of a sender's square: the host part of the name its address reverse-looks-up to, else the name of its Configure ▸ Senders entry, else the host name its messages give, else the address;
-    // the second line is the address (when it is not the top line); how it sends (udp, tcp, tls) is in the tooltip
-    const expLabel = (x) => x.rev || x.name || x.host || x.addr;
-    const expSub = (x) => (expLabel(x) === x.addr ? "" : x.addr);
-    const expTip = (x) => [(expLabel(x) !== x.addr ? expLabel(x) + " — " : "Sender ") + x.addr, x.rdns ? "DNS name: " + x.rdns : "", x.name && x.name !== x.rev ? "Senders entry: " + x.name : "", x.host && x.host !== x.rev && x.host !== x.name ? "Its messages say: " + x.host : "", "Sends by " + x.format, "Sends to " + [...x.to].join(", "),
-      "Last message " + spanText(Date.now() / 1000 - x.last) + " ago" + (x.status === "bad" ? " (silent for a while: gone from here after 15 minutes)" : x.status === "warn" ? " (quiet)" : ""), x.nodes.size ? "Heard by " + [...x.nodes].join(", ") : "",
-      x.first ? "First heard " + spanText(Date.now() / 1000 - x.first) + " ago" : "", x.records.toLocaleString() + " messages, " + x.datagrams.toLocaleString() + " bytes", "Click: this sender's messages"].filter(Boolean).join("\n");
     // ── drawing ──────────────────────────────────────────────────────────
     function draw() {
       cv.stale = 0;
@@ -1008,28 +960,9 @@
       const nodeAt = (k) => ({ x: -(R + SIDE_GAP + NW + Math.floor(k / PER) * (NW + CG)), y: nodeTop + (k % PER) * (AH + AG) });
       const rightX = anys.length ? R + SIDE_GAP + aCols * AW + (aCols - 1) * CG : 0, leftX = nodes.length ? R + SIDE_GAP + nCols * NW + (nCols - 1) * CG : 0;
       const sideBottom = Math.max(anys.length ? anyTop + anyH : 0, nodes.length ? nodeTop + nodeH : 0);
-      // the gateway's senders: a row of squares under the circle (and under the nodes and pills when those reach lower).  An sender is drawn when it has
-      // been heard lately and its datagrams came in on one of the gateway's addresses; not heard, not drawn.
-      // The filter box: only the senders whose name, address, format, destination or node holds every word typed are drawn.  Dragging is not offered.
-      const flt = parseFilter(state.topoFilter), words = { length: flt.empty ? 0 : 1 };
-      const allExps = exportersOf(g);
-      const expMatch = (x) => { const t = [x.host, x.name, x.addr, x.format, [...x.to].join(" "), [...x.nodes].join(" ")].join(" ").toLowerCase(); return flt.match((w) => t.includes(w)); };
-      // Up to DOT_FROM senders each is a square with its name.  More than that, each is a small square joined to the gateway, and the full-size square
-      // comes when the pointer is on it, or when the filter matches it (the matches are drawn full size above the others).
-      const DOT_FROM = DOT_DEFAULT, dotMode = allExps.length > DOT_FROM;
-      const problem = (x) => x.status !== "ok";   // quiet for a while (amber or red): drawn full size while the others are small
-      const devs = !dotMode ? allExps.filter(expMatch) : words.length ? allExps.filter(expMatch) : allExps.filter(problem), COLW = 190, SW = 160, SH = 46, DEV_ROW = 6, RG = 20;   // at most six across, then a new row
-      const fullSet = new Set(devs), dotted = dotMode ? allExps.filter((x) => !fullSet.has(x)) : [];
-      const DS = 12, DP = 18, DOT_COLS = 48;   // a small square, the distance from one to the next, the most across
-      const SY = Math.max(CY + R, sideBottom) + 70, devRows = Math.ceil(devs.length / DEV_ROW), perRow = Math.min(DEV_ROW, devs.length);
-      const W = Math.max(2 * R + 140, 2 * Math.max(rightX, leftX) + 20, perRow * COLW + 20, dotted.length ? Math.min(40, dotted.length) * DP + 40 : 0);
-      const dotCols = Math.max(1, Math.min(dotted.length, DOT_COLS, Math.floor((W - 40) / DP)));
-      const bigBottom = SY + devRows * SH + (devRows - 1) * RG, dotTop = devs.length ? bigBottom + 36 : SY, dotRows = Math.ceil(dotted.length / dotCols);
-      const H = dotted.length ? dotTop + dotRows * DP + 12 : devs.length ? bigBottom + 12 : Math.max(CY + R, sideBottom) + 16;
-      const dotAt = (k) => ({ x: (W - (dotCols * DP - (DP - DS))) / 2 + (k % dotCols) * DP, y: dotTop + Math.floor(k / dotCols) * DP });
+      const W = Math.max(2 * R + 140, 2 * Math.max(rightX, leftX) + 20);
+      const H = Math.max(CY + R, sideBottom) + 16;
       const cx = W / 2;
-      // the slot of sender k: x and y of its square (a short last row is centred)
-      const devAt = (k) => { const r = Math.floor(k / DEV_ROW), n = Math.min(DEV_ROW, devs.length - r * DEV_ROW); return { x: (W - n * COLW) / 2 + (k % DEV_ROW) * COLW + (COLW - SW) / 2, y: SY + r * (SH + RG) }; };
       const svg = sv("svg", { class: "cv", viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: "group", "aria-label": "Gateway diagram", tabindex: "0",
         onkeydown: (e) => { if ((e.key === "Delete" || e.key === "Backspace") && cv.sel && !/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) { e.preventDefault(); delSel(); } },
         onclick: (e) => { if (e.target === svg) { cv.sel = null; cv.multi = null; refresh(); } } });
@@ -1144,42 +1077,7 @@
           label(mid, y + 32, fitPx(n.label, NW - 2 * NSL - 12, "400 11px system-ui, sans-serif"), "t2"),
           n.soak_sec > 0 ? sv("text", { x: x + NSL + 8, y: y + 17, class: "t1 soak" }, sv("title", {}, soakTip(n.soak_sec)), "⏳") : null));
       });
-      const goLogs = () => () => {};   // (no senders are drawn)
-      devs.forEach((x, i) => {
-        const { x: px, y } = devAt(i), mx = px + SW / 2;
-        lines.push(sv("line", { x1: cx, y1: CY + R, x2: mx, y2: y, class: "edge" + (x.status === "bad" ? " down" : "") }));
-        shapes.push(sv("g", { class: "shape st-" + x.status, tabindex: "0", role: "button", "aria-label": "Sender " + expLabel(x), onclick: goLogs(x), oncontextmenu: rowMenu(netToolMenu(x.addr)),
-          onkeydown: (e) => { if (e.key === "Enter") goLogs(x)(e); } },
-          sv("title", {}, expTip(x)),
-          sv("rect", { x: px, y, width: SW, height: SH, rx: 4 }),
-          label(mx, y + 19, fitPx(expLabel(x), SW - 20, "600 13px system-ui, sans-serif"), "t1"),
-          label(mx, y + 35, fitPx(expSub(x), SW - 20, "400 11px system-ui, sans-serif"), "t2")));
-      });
-      // the small squares (more than DOT_FROM senders): each joined to the gateway; one full-size square, drawn last so nothing covers it, is shown
-      // beside the one the pointer (or the keyboard) is on
-      const hov = sv("g", { class: "shape hovcard", visibility: "hidden" }, sv("rect", { x: 0, y: 0, width: SW, height: SH, rx: 4 }), label(SW / 2, 19, "", "t1"), label(SW / 2, 35, "", "t2"));
-      const hovT1 = hov.querySelector("text.t1"), hovT2 = hov.querySelector("text.t2");
-      const hideHov = () => hov.setAttribute("visibility", "hidden");
-      dotted.forEach((x, i) => {
-        const { x: px, y } = dotAt(i), mx = px + DS / 2, c = x.status;
-        const showHov = () => {
-          const hx = Math.max(4, Math.min(W - SW - 4, mx - SW / 2)), hy = Math.max(2, y - SH - 6);   // above the dot, so the dots beside and below it stay in reach
-          hov.setAttribute("class", "shape hovcard st-" + c);
-          hov.setAttribute("transform", `translate(${hx} ${hy})`);
-          hovT1.textContent = fitPx(expLabel(x), SW - 20, "600 13px system-ui, sans-serif");
-          hovT2.textContent = fitPx(expSub(x), SW - 20, "400 11px system-ui, sans-serif");
-          hov.setAttribute("visibility", "visible");
-        };
-        lines.push(sv("line", { x1: cx, y1: CY + R, x2: mx, y2: y, class: "edge thin" + (x.status === "bad" ? " down" : "") }));
-        shapes.push(sv("g", { class: "shape dotsq st-" + c, tabindex: "0", role: "button", "aria-label": "Sender " + expLabel(x),
-          onclick: goLogs(x), oncontextmenu: rowMenu(netToolMenu(x.addr)), onmouseenter: showHov, onmouseleave: hideHov, onfocus: showHov, onblur: hideHov,
-          onkeydown: (e) => { if (e.key === "Enter") goLogs(x)(e); } },
-          sv("title", {}, expTip(x)),
-          sv("rect", { x: px, y, width: DS, height: DS, rx: 2 })));
-      });
       svg.append(...lines, ...shapes);
-      if (dotted.length) svg.append(hov);
-      focusTopoFilter(g.group_id);
       // The scrolling box (.cv-wrap) is made once and kept: only the drawing inside it is swapped on each refresh, so its
       // scrollbars neither blink nor get pulled from under the pointer while they are being dragged.
       let wrap = oldWrap && svgHost.contains(oldWrap) ? oldWrap : null;
@@ -1832,7 +1730,6 @@
         const r = await api("GET", "/api/canvas");
         cv.view = r.data || [];
       } catch (ex) { if (ex.message === "unauthenticated") throw ex; }
-      cv.exp = [];   // no senders: there is no collector to hear them
       // Redrawing replaces every shape, and the browser's tooltip (the shape's <title>) only appears after the
       // pointer has rested on the same element for about a second: a redraw every poll while the pointer is on a
       // shape kept resetting it.  So leave the drawing alone while a shape is hovered and catch up when the
@@ -1854,7 +1751,6 @@
           oncontextmenu: (e) => { e.preventDefault(); cv.sel = null; refresh(); } });
         const legend = legendEl = h("div", { class: "cv-legend muted small hidden" },
           h("span", { class: "dot st-ok" }), "working ", h("span", { class: "dot st-warn" }), "degraded ", h("span", { class: "dot st-bad" }), "down ", h("span", { class: "dot st-idle" }), "not yet known ", h("span", { class: "dot st-paused" }), "paused");
-        state.onTopoFilter = () => { if (cv.loaded) refresh(); };
         noteEl = h("div", { "aria-live": "polite" });
         main.append(noteEl, svgHost, legend);
         cv.loaded = false;
@@ -2673,7 +2569,7 @@
     return { el: wrap, table: (k) => tables[k], get: () => Object.fromEntries(Object.entries(getters).map(([k, g]) => [k, g()])) };
   }
 
-  // Configure ▸ Settings, Gateways, MCP, Senders, Web GUI, Monitoring, Alerts and Backup: one page each, all made from the one form
+  // Configure ▸ Settings, Gateways, MCP, Privacy, Folders, Web GUI, Monitoring, Alerts and Backup: one page each, all made from the one form
   // (every page shows its own panel and saves through the same call).
   // Configure ▸ Alerts: where alerts are sent, and the rules.  The rules come from the node (its catalog), the settings go back
   // in the settings.alerts block; only a rule that was touched is written out in full, so the others keep following the defaults.
@@ -4085,8 +3981,6 @@
   // ── Node, Monitor  (CLI: --host) ─────────────────────────────────────────────
   // CPU, memory, disk and network use of the machine, sampled every 10 s by the daemon and
   // kept in memory for 30 days.  The picked node (top-bar Node menu) is the one shown.
-  const senderPick = { sel: null };   // the sender the Senders page's Top senders chart is narrowed to (null: all)
-  const QCHARTS = {};   // the Node page's line chart, which the Senders page draws its charts with
   VIEWS.host = (() => {
     const SVGNS = "http://www.w3.org/2000/svg";
     const sv = (tag, attrs, ...kids) => {
@@ -4188,7 +4082,6 @@
       return h("div", { class: "card" }, h("header", { class: "bar" }, h("h2", {}, tc(title)), h("span", { class: "grow" }), csvButton(title, sampleRows)), h("div", { class: "body" }, o.legendBelow ? null : legend, svg, o.legendBelow ? legend : null));
     }
 
-    QCHARTS.lineChart = lineChart;
 
     function draw(d) {
       const n = d.now;
