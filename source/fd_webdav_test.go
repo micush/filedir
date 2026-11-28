@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"filedir/internal/core"
+	"filedir/internal/files"
 )
 
 var davClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -174,11 +177,11 @@ func TestWebDAV(t *testing.T) {
 func TestWebDAVRootFolder(t *testing.T) {
 	e := newSiteEnv(t, true)
 	rootDir := filepath.Join(filepath.Dir(e.root), "rootdir")
-	s := fdSvc
-	s.cfgFn = func() FilesConfig {
-		return FilesConfig{Folders: []FolderCfg{{ID: "/", Path: rootDir}, {ID: "docs", Path: e.root}}}
+	s := files.FdSvc
+	s.CfgFn = func() core.FilesConfig {
+		return core.FilesConfig{Folders: []core.FolderCfg{{ID: "/", Path: rootDir}, {ID: "docs", Path: e.root}}}
 	}
-	s.reconcile()
+	s.Reconcile()
 	os.WriteFile(filepath.Join(rootDir, "top.txt"), []byte("top"), 0o644)
 	code, b, _ := dav(t, e, "pat", "PROPFIND", "/dav/", "", "Depth", "1")
 	if code != 207 || !strings.Contains(b, "/dav/docs/") || !strings.Contains(b, "/dav/top.txt") {
@@ -197,9 +200,9 @@ func TestWebDAVRootFolder(t *testing.T) {
 
 func TestWebDAVLockoutAndLimit(t *testing.T) {
 	e := newSiteEnv(t, true)
-	pol := *e.ws.policy.Load()
+	pol := *e.ws.Policy.Load()
 	pol.MaxFailedLogins = 2
-	e.ws.policy.Store(&pol)
+	e.ws.Policy.Store(&pol)
 	bad := func() int {
 		req, _ := http.NewRequest("PROPFIND", e.site.URL+"/dav/", nil)
 		req.SetBasicAuth("pat", "wrong")
@@ -217,22 +220,5 @@ func TestWebDAVLockoutAndLimit(t *testing.T) {
 	}
 	if code, _, _ := dav(t, e, "pat", "PROPFIND", "/dav/", ""); code != http.StatusTooManyRequests {
 		t.Fatalf("the right password during the lockout: %d", code)
-	}
-}
-
-func TestFilesDiskLimitSetting(t *testing.T) {
-	if (FilesConfig{}).diskPct() != 80 || (FilesConfig{MaxDiskPct: 100}).diskPct() != 0 || (FilesConfig{MaxDiskPct: 65}).diskPct() != 65 {
-		t.Fatal("the limit is 80 unless set, and 100 is none")
-	}
-	for _, v := range []int{-1, 5, 101} {
-		if (&FilesConfig{MaxDiskPct: v}).Validate() == nil {
-			t.Fatalf("%d was accepted", v)
-		}
-	}
-	if (&FilesConfig{MaxDiskPct: 90}).Validate() != nil || (&FilesConfig{}).Validate() != nil {
-		t.Fatal("a good limit was refused")
-	}
-	if c := (&FilesConfig{MaxDiskPct: 70}).clone(); c == nil || c.MaxDiskPct != 70 {
-		t.Fatalf("clone: %+v", c)
 	}
 }

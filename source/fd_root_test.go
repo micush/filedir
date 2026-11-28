@@ -5,42 +5,29 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-)
 
-func TestRootFolderName(t *testing.T) {
-	ok := FilesConfig{Folders: []FolderCfg{{ID: "/", Path: "/var/lib/filedir/root"}, {ID: "docs", Path: "/srv/docs"}}}
-	if err := ok.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	for _, bad := range []string{"//", "/a", "a/b", ""} {
-		c := FilesConfig{Folders: []FolderCfg{{ID: bad, Path: "/srv/x"}}}
-		if c.Validate() == nil {
-			t.Errorf("%q was accepted as a folder name", bad)
-		}
-	}
-	if fdDBName("/") == "/" || folderIDRe.MatchString(fdDBName("/")) {
-		t.Fatal("the root's index directory could clash with a folder's")
-	}
-}
+	"filedir/internal/core"
+	"filedir/internal/files"
+)
 
 // The root folder lists the other synced folders at its top, wherever they are kept; a real entry of the same name is hidden by them.
 func TestRootFolderListsTheOthers(t *testing.T) {
 	e := newWebEnv(t)
 	base := t.TempDir()
 	rootDir, docsDir, filesDir := filepath.Join(base, "root"), filepath.Join(base, "elsewhere", "d"), filepath.Join(base, "f")
-	s := newFdService(nil, e.mg)
-	s.cfgFn = func() FilesConfig {
-		return FilesConfig{Folders: []FolderCfg{{ID: "/", Path: rootDir}, {ID: "docs", Path: docsDir}, {ID: "files", Path: filesDir}}}
+	s := files.NewFdService(nil, e.mg.cl, e.mg.stateDir)
+	s.CfgFn = func() core.FilesConfig {
+		return core.FilesConfig{Folders: []core.FolderCfg{{ID: "/", Path: rootDir}, {ID: "docs", Path: docsDir}, {ID: "files", Path: filesDir}}}
 	}
-	old := fdSvc
-	fdSvc = s
-	t.Cleanup(func() { fdSvc = old; s.Stop() })
-	s.reconcile()
+	old := files.FdSvc
+	files.FdSvc = s
+	t.Cleanup(func() { files.FdSvc = old; s.Stop() })
+	s.Reconcile()
 	os.MkdirAll(filepath.Join(rootDir, "docs"), 0o755) // hidden by the synced folder docs
 	os.MkdirAll(filepath.Join(rootDir, "photos"), 0o755)
 	os.WriteFile(filepath.Join(rootDir, "readme.txt"), []byte("r"), 0o644)
 	os.WriteFile(filepath.Join(docsDir, "a.txt"), []byte("a"), 0o644)
-	s.scanAll()
+	s.ScanAll()
 	list, total, ok := s.List("/", "", 100)
 	if !ok || total != 4 {
 		t.Fatalf("root list: %v %d %+v", ok, total, list)
@@ -69,7 +56,7 @@ func TestRootFolderListsTheOthers(t *testing.T) {
 	// a search can be kept to one folder and what is under a path in it, and matches the part of the path below that
 	os.MkdirAll(filepath.Join(rootDir, "photos", "trip"), 0o755)
 	os.WriteFile(filepath.Join(rootDir, "photos", "trip", "txt-notes.txt"), []byte("n"), 0o644)
-	s.scanAll()
+	s.ScanAll()
 	if _, n := s.Search("txt", 10); n != 3 { // readme.txt, a.txt, photos/trip/txt-notes.txt
 		t.Fatalf("everywhere: %d", n)
 	}
@@ -89,17 +76,17 @@ func TestRootFolderWritesToItsPathOnDisk(t *testing.T) {
 	e := newWebEnv(t)
 	base := t.TempDir()
 	rootDir := filepath.Join(base, "folders", "root")
-	s := newFdService(nil, e.mg)
-	s.cfgFn = func() FilesConfig { return FilesConfig{Folders: []FolderCfg{{ID: "/", Path: rootDir}}} }
-	old := fdSvc
-	fdSvc = s
-	t.Cleanup(func() { fdSvc = old; s.Stop() })
-	s.reconcile()
-	f := s.get("/")
-	if f == nil || f.f == nil {
+	s := files.NewFdService(nil, e.mg.cl, e.mg.stateDir)
+	s.CfgFn = func() core.FilesConfig { return core.FilesConfig{Folders: []core.FolderCfg{{ID: "/", Path: rootDir}}} }
+	old := files.FdSvc
+	files.FdSvc = s
+	t.Cleanup(func() { files.FdSvc = old; s.Stop() })
+	s.Reconcile()
+	f := s.Get("/")
+	if f == nil || f.F == nil {
 		t.Fatal("the root folder is not open")
 	}
-	if n, err := f.f.WriteFile("test/test2/test3/a.bin", strings.NewReader("hello")); err != nil || n != 5 {
+	if n, err := f.F.WriteFile("test/test2/test3/a.bin", strings.NewReader("hello")); err != nil || n != 5 {
 		t.Fatalf("write: %d %v", n, err)
 	}
 	if b, err := os.ReadFile(filepath.Join(rootDir, "test", "test2", "test3", "a.bin")); err != nil || string(b) != "hello" {

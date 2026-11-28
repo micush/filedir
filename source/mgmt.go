@@ -14,6 +14,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"filedir/internal/cluster"
+	"filedir/internal/core"
+	"filedir/internal/web"
 )
 
 // Mgmt is the management layer the CLI (over the status socket) and the web
@@ -23,17 +27,17 @@ import (
 type Mgmt struct {
 	confPath string
 	stateDir string
-	alerts   *AlertEngine  // this node's alerts (alerts.go)
-	backup   *BackupEngine // this node's backups (backup.go)
+	alerts   *AlertEngine       // this node's alerts (alerts.go)
+	backup   *core.BackupEngine // this node's backups (backup.go)
 
-	capture captureState // this node's Capture page
-	capjobs capJobs      // the cluster-wide capture
-	capruns capRuns      // timed captures started on this node (by the cluster-wide one, from another node)
+	capture core.CaptureState // this node's Capture page
+	capjobs capJobs           // the cluster-wide capture
+	capruns capRuns           // timed captures started on this node (by the cluster-wide one, from another node)
 
-	versions *VersionStore
-	certs    *CertManager
-	upd      *Updater
-	cl       *Cluster
+	versions *cluster.VersionStore
+	certs    *core.CertManager
+	upd      *core.Updater
+	cl       *cluster.Cluster
 	sched    *Scheduler // the scheduled tasks of this node (Operate ▸ Scheduler)
 
 	cfgMu sync.Mutex // serialises writes of the config file
@@ -44,38 +48,54 @@ type Mgmt struct {
 		rev   uint64
 		until time.Time
 	}
-	webPolicy atomic.Pointer[WebConfig]
+	webPolicy atomic.Pointer[core.WebConfig]
 
 	// endSessions signs a user out of the web GUI sessions of this node (set by the web server)
 	endSessions atomic.Pointer[func(user string)]
 	// web is the web server, which the cluster hands the other nodes' files-site sessions to (websessshare.go)
-	web atomic.Pointer[WebServer]
+	web atomic.Pointer[web.WebServer]
 
-	reloadFn  func() error          // re-read the config file and apply it
-	restartFn func()                // gracefully re-exec this process
-	gwFn      func() []GwState      // which gateways this node is serving right now
-	gwIPsFn   func() []string       // the addresses this node uses in the gateway protocol, one per family of each group
-	pausedFn  func() bool           // whether this whole node is paused (Operate ▸ Node)
-	anycastFn func() []AnycastState // the anycast addresses and whether each is announced now
-	tshootFn  func() map[string]any // what only the status server knows, for the troubleshooting bundle (see tshoot.go)
-	othersFn  func() int            // how many other nodes are in service (tests replace it; nil asks the cluster)
-	lastFn    func() string         // names a gateway only this node serves, "" if none (tests replace it; nil asks the cluster)
+	reloadFn  func() error               // re-read the config file and apply it
+	restartFn func()                     // gracefully re-exec this process
+	gwFn      func() []core.GwState      // which gateways this node is serving right now
+	gwIPsFn   func() []string            // the addresses this node uses in the gateway protocol, one per family of each group
+	pausedFn  func() bool                // whether this whole node is paused (Operate ▸ Node)
+	anycastFn func() []core.AnycastState // the anycast addresses and whether each is announced now
+	tshootFn  func() map[string]any      // what only the status server knows, for the troubleshooting bundle (see tshoot.go)
+	othersFn  func() int                 // how many other nodes are in service (tests replace it; nil asks the cluster)
+	lastFn    func() string              // names a gateway only this node serves, "" if none (tests replace it; nil asks the cluster)
 	servMu    sync.Mutex
 	servSince map[int]time.Time // when each gateway started being served continuously
-	gwUpMu    sync.Mutex
-	gwUp      map[int]time.Time    // since when somebody in the cluster has served each gateway without a break (see sampleGwUp)
-	anyUp     map[string]time.Time // the same for each anycast address (see sampleAnycastUp)
-	bgp       *BGPManager          // keeps FRR in line with the BGP settings
-	webH      http.Handler         // the web API, for requests relayed from other cluster nodes
+	bgp       *core.BGPManager  // keeps FRR in line with the BGP settings
+	webH      http.Handler      // the web API, for requests relayed from other cluster nodes
 	cancelFn  context.CancelFunc
 }
+
+// What the cluster asks of this node (ClusterHost).
+func (m *Mgmt) Updater() *core.Updater          { return m.upd }
+func (m *Mgmt) Certs() *core.CertManager        { return m.certs }
+func (m *Mgmt) Versions() *cluster.VersionStore { return m.versions }
+func (m *Mgmt) StateDir() string                { return m.stateDir }
+func (m *Mgmt) ConfPath() string                { return m.confPath }
+func (m *Mgmt) KnowsGateways() bool             { return m.gwFn != nil }
+func (m *Mgmt) Cluster() *cluster.Cluster       { return m.cl }
+func (m *Mgmt) Backup() *core.BackupEngine      { return m.backup }
+func (m *Mgmt) WebHandler() http.Handler        { return m.webH }
+
+// AttachWeb is how the web server of this node makes itself known (WebHost).
+func (m *Mgmt) AttachWeb(w *web.WebServer, endSessions func(user string)) {
+	m.web.Store(w)
+	m.endSessions.Store(&endSessions)
+}
+
+func (m *Mgmt) NodePaused() bool { return m.pausedFn != nil && m.pausedFn() }
 
 // defaultStateDir holds history, certificates, cluster identity and update
 // files.  It is root-only.
 const defaultStateDir = "/var/lib/filedir"
 
 // NewMgmt builds the management layer for the given initial config.
-func NewMgmt(confPath, stateDir string, dc *DaemonConfig) (*Mgmt, error) {
+func NewMgmt(confPath, stateDir string, dc *core.DaemonConfig) (*Mgmt, error) {
 	// absolute paths: the update build runs go with its own working directory
 	// and the daemon may re-exec itself, so nothing may depend on our cwd.
 	if abs, err := filepath.Abs(stateDir); err == nil {
@@ -90,28 +110,29 @@ func NewMgmt(confPath, stateDir string, dc *DaemonConfig) (*Mgmt, error) {
 	m := &Mgmt{confPath: confPath, stateDir: stateDir}
 	m.sched = newScheduler(m, stateDir)
 	m.sched.SetTasks(dc.Settings.Schedule)
-	m.bgp = NewBGPManager(stateDir)
+	m.bgp = core.NewBGPManager(stateDir)
 	w := dc.Web
 	m.webPolicy.Store(&w)
 	var err error
-	if m.versions, err = NewVersionStore(filepath.Join(stateDir, "versions")); err != nil {
+	if m.versions, err = cluster.NewVersionStore(filepath.Join(stateDir, "versions")); err != nil {
 		return nil, err
 	}
-	m.certs = NewCertManager(stateDir, confPath, func() WebConfig { return *m.webPolicy.Load() })
-	if m.upd, err = NewUpdater(stateDir); err != nil {
+	m.certs = core.NewCertManager(stateDir, confPath, func() core.WebConfig { return *m.webPolicy.Load() })
+	if m.upd, err = core.NewUpdater(stateDir); err != nil {
 		return nil, err
 	}
-	if m.cl, err = NewCluster(m, dc.Cluster); err != nil {
+	if m.cl, err = cluster.NewCluster(m, dc.Cluster); err != nil {
 		return nil, err
 	}
+	m.cl.SetRoutes(map[string]core.PeerHandler{"POST /cluster/proxy": m.peerProxy, "POST /cluster/websession": m.peerWebSession})
 	return m, nil
 }
 
 // ── configuration ────────────────────────────────────────────────────────────
 
 // LiveConfig reads the config file (defaults if absent) and its canonical bytes.
-func (m *Mgmt) LiveConfig() (*DaemonConfig, []byte, error) {
-	dc, err := loadConfig(m.confPath)
+func (m *Mgmt) LiveConfig() (*core.DaemonConfig, []byte, error) {
+	dc, err := core.LoadConfig(m.confPath)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -122,20 +143,20 @@ func (m *Mgmt) LiveConfig() (*DaemonConfig, []byte, error) {
 // OnConfigLoaded is called every time a (valid) config has been loaded and
 // applied, whoever changed it: it records a version, tracks the shared
 // revision, and propagates hot-applicable settings.
-func (m *Mgmt) OnConfigLoaded(dc *DaemonConfig) {
+func (m *Mgmt) OnConfigLoaded(dc *core.DaemonConfig) {
 	w := dc.Web
 	m.webPolicy.Store(&w)
 	m.bgp.Apply(dc)
-	sysSink.Apply(dc.Syslog)
-	dnsRegistrar.Apply(dc)
+	core.SysSink.Apply(dc.Syslog)
+	core.DnsRegistrar.Apply(dc)
 	m.sched.SetTasks(dc.Settings.Schedule)
 	m.certs.Refresh()
 	if _, raw, err := m.LiveConfig(); err == nil {
 		if _, err := os.Stat(m.confPath); err == nil { // don't version a config that doesn't exist yet
 			if meta, err := m.versions.Record(raw, "file edit", "", false); err != nil {
-				warnf("config history: %v", err)
+				core.Warnf("config history: %v", err)
 			} else if meta != nil {
-				infof("config history: recorded version %s (%s) — %s", meta.ID, meta.Actor, meta.Summary)
+				core.Infof("config history: recorded version %s (%s) — %s", meta.ID, meta.Actor, meta.Summary)
 			}
 		}
 	}
@@ -145,7 +166,7 @@ func (m *Mgmt) OnConfigLoaded(dc *DaemonConfig) {
 // keepNodePaused makes dc carry this node's live pause flag.  Whether the whole node is paused is changed only by
 // NodePause (Operate ▸ Node, the node menu, --node-pause): a configuration that comes from outside (a page that fetched it
 // earlier, an import, an old version) must not flip it, or pausing a server could pause the node, as an old copy said.
-func (m *Mgmt) keepNodePaused(dc *DaemonConfig) {
+func (m *Mgmt) KeepNodePaused(dc *core.DaemonConfig) {
 	if cur, _, err := m.LiveConfig(); err == nil {
 		dc.NodePaused = cur.NodePaused
 	}
@@ -153,21 +174,14 @@ func (m *Mgmt) keepNodePaused(dc *DaemonConfig) {
 
 // PutConfig validates dc and makes it the node's configuration.  On a replica,
 // a change to the shared settings is first accepted by the primary.
-func (m *Mgmt) PutConfig(dc *DaemonConfig, actor, note string) error {
+func (m *Mgmt) PutConfig(dc *core.DaemonConfig, actor, note string) error {
 	return m.PutConfigBase(dc, actor, note, "")
 }
-
-// ErrConfigChanged is a save refused because the shared settings changed after the copy it was made from was read.
-var ErrConfigChanged = errors.New("the configuration changed after this page loaded it (another page, another user, an import or another node): it was not saved, so nothing is overwritten; the page now shows what is saved, make the change again")
-
-// configBase is the token a page keeps with the configuration it read: it changes whenever the shared settings do (the
-// gateways, the keys, everything every node shares), and not for what is only this node's own.
-func configBase(dc *DaemonConfig) string { return sharedOf(dc).hash() }
 
 // PutConfigBase is PutConfig for a page that read the configuration earlier: base is the token it got with it (configBase).  When the
 // shared settings are not the ones it read, nothing is saved (ErrConfigChanged): a page that is hours old must not write its old
 // copy over the settings somebody changed since.  An empty base (the CLI, the API, an import file) saves as before.
-func (m *Mgmt) PutConfigBase(dc *DaemonConfig, actor, note, base string) error {
+func (m *Mgmt) PutConfigBase(dc *core.DaemonConfig, actor, note, base string) error {
 	if err := dc.Validate(); err != nil {
 		return err
 	}
@@ -177,8 +191,8 @@ func (m *Mgmt) PutConfigBase(dc *DaemonConfig, actor, note, base string) error {
 	if err != nil {
 		return err
 	}
-	if base != "" && base != configBase(cur) {
-		return ErrConfigChanged
+	if base != "" && base != core.ConfigBase(cur) {
+		return core.ErrConfigChanged
 	}
 	if err := checkVIPsNotNodes(cur, dc, m.cl); err != nil {
 		return err
@@ -188,12 +202,12 @@ func (m *Mgmt) PutConfigBase(dc *DaemonConfig, actor, note, base string) error {
 			return err
 		}
 	}
-	if m.cl.Enabled() && m.cl.Snapshot().Role == RoleReplica && sharedOf(dc).hash() != sharedOf(cur).hash() {
-		payload := adminSharedConfig{Shared: sharedOf(dc), Seeds: seedsOf(dc), Base: base}
-		out, err := m.cl.forwardAdmin("shared-config", actor, payload)
+	if m.cl.Enabled() && m.cl.Snapshot().Role == cluster.RoleReplica && core.SharedOf(dc).Hash() != core.SharedOf(cur).Hash() {
+		payload := adminSharedConfig{Shared: core.SharedOf(dc), Seeds: cluster.SeedsOf(dc), Base: base}
+		out, err := m.cl.ForwardAdmin("shared-config", actor, payload)
 		if err != nil {
-			if strings.Contains(err.Error(), ErrConfigChanged.Error()) {
-				return ErrConfigChanged // the primary has settings the page never read
+			if strings.Contains(err.Error(), core.ErrConfigChanged.Error()) {
+				return core.ErrConfigChanged // the primary has settings the page never read
 			}
 			return fmt.Errorf("this node is a replica: the change to the shared settings must be accepted by the primary (%s), and that failed: %w",
 				m.cl.Snapshot().PrimaryAddr, err)
@@ -206,7 +220,7 @@ func (m *Mgmt) PutConfigBase(dc *DaemonConfig, actor, note, base string) error {
 		}
 	}
 	m.versions.Expect(actor, note)
-	if err := dc.save(m.confPath); err != nil {
+	if err := dc.Save(m.confPath); err != nil {
 		return fmt.Errorf("could not save: %w", err)
 	}
 	if m.reloadFn != nil {
@@ -221,53 +235,53 @@ func (m *Mgmt) PutConfigBase(dc *DaemonConfig, actor, note, base string) error {
 const pendSharedWait = time.Minute
 
 // applyClusterShared writes the primary's shared settings into the local file.
-func (m *Mgmt) applyClusterShared(sh SharedConfig, seeds []GroupSeed, rev uint64, from string) {
+func (m *Mgmt) ApplyClusterShared(sh core.SharedConfig, seeds []cluster.GroupSeed, rev uint64, from string) {
 	m.cfgMu.Lock()
 	defer m.cfgMu.Unlock()
 	cur, _, err := m.LiveConfig()
 	if err != nil {
-		warnf("cluster: cannot read local config: %v", err)
+		core.Warnf("cluster: cannot read local config: %v", err)
 		return
 	}
 	if m.pendShared.rev != 0 {
 		if time.Now().After(m.pendShared.until) || rev >= m.pendShared.rev {
 			m.pendShared.rev = 0
 		} else {
-			debugf("cluster: not applying shared settings rev %d from %s: a newer one (rev %d) is on its way", rev, from, m.pendShared.rev)
+			core.Debugf("cluster: not applying shared settings rev %d from %s: a newer one (rev %d) is on its way", rev, from, m.pendShared.rev)
 			return
 		}
 	}
-	hash := sh.hash()
-	changed, err := mergeShared(cur, sh, seeds)
+	hash := sh.Hash()
+	changed, err := cluster.MergeShared(cur, sh, seeds)
 	if err != nil {
-		warnf("cluster: shared settings from the primary were refused by local validation: %v", err)
+		core.Warnf("cluster: shared settings from the primary were refused by local validation: %v", err)
 		return
 	}
 	if !changed {
-		m.cl.node.SetShared(rev, hash)
+		m.cl.Node.SetShared(rev, hash)
 		return
 	}
 	m.versions.Expect("cluster sync", fmt.Sprintf("shared settings rev %d from %s", rev, from))
-	if err := cur.save(m.confPath); err != nil {
-		warnf("cluster: cannot save the synced config: %v", err)
+	if err := cur.Save(m.confPath); err != nil {
+		core.Warnf("cluster: cannot save the synced config: %v", err)
 		return
 	}
-	m.cl.node.SetShared(rev, hash)
-	infof("cluster: applied shared settings rev %d from %s", rev, from)
+	m.cl.Node.SetShared(rev, hash)
+	core.Infof("cluster: applied shared settings rev %d from %s", rev, from)
 	if m.reloadFn != nil {
 		if err := m.reloadFn(); err != nil {
-			warnf("cluster: applying synced config failed: %v", err)
+			core.Warnf("cluster: applying synced config failed: %v", err)
 		}
 	}
 }
 
 // ConfigImport replaces the whole configuration with an uploaded document.
-func (m *Mgmt) ConfigImport(raw []byte, actor, note string) (*DaemonConfig, error) {
-	dc := newDaemonConfig()
+func (m *Mgmt) ConfigImport(raw []byte, actor, note string) (*core.DaemonConfig, error) {
+	dc := core.NewDaemonConfig()
 	if err := json.Unmarshal(raw, dc); err != nil {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}
-	m.keepNodePaused(dc)
+	m.KeepNodePaused(dc)
 	if err := m.PutConfig(dc, actor, note); err != nil {
 		return nil, err
 	}
@@ -276,33 +290,33 @@ func (m *Mgmt) ConfigImport(raw []byte, actor, note string) (*DaemonConfig, erro
 
 // ── versions ─────────────────────────────────────────────────────────────────
 
-func (m *Mgmt) VersionsList() []VersionMeta { return m.versions.List() }
+func (m *Mgmt) VersionsList() []cluster.VersionMeta { return m.versions.List() }
 
-func (m *Mgmt) VersionGet(id string) (VersionMeta, json.RawMessage, error) {
-	if id == CurrentVersionID {
+func (m *Mgmt) VersionGet(id string) (cluster.VersionMeta, json.RawMessage, error) {
+	if id == cluster.CurrentVersionID {
 		_, raw, err := m.LiveConfig()
 		if err != nil {
-			return VersionMeta{}, nil, err
+			return cluster.VersionMeta{}, nil, err
 		}
-		_, canon, err := canonicalConfig(raw)
-		return VersionMeta{ID: CurrentVersionID, Summary: "live configuration", At: time.Now().UTC()}, canon, err
+		_, canon, err := cluster.CanonicalConfig(raw)
+		return cluster.VersionMeta{ID: cluster.CurrentVersionID, Summary: "live configuration", At: time.Now().UTC()}, canon, err
 	}
 	meta, cfg, err := m.versions.Get(id)
 	return meta, cfg, err
 }
 
-func (m *Mgmt) VersionDiff(a, b string) (*VersionDiff, error) {
+func (m *Mgmt) VersionDiff(a, b string) (*cluster.VersionDiff, error) {
 	_, raw, err := m.LiveConfig()
 	if err != nil {
 		return nil, err
 	}
 	if b == "" {
-		b = CurrentVersionID
+		b = cluster.CurrentVersionID
 	}
 	return m.versions.Diff(a, b, raw)
 }
 
-func (m *Mgmt) VersionSnapshot(note, by string) (*VersionMeta, error) {
+func (m *Mgmt) VersionSnapshot(note, by string) (*cluster.VersionMeta, error) {
 	_, raw, err := m.LiveConfig()
 	if err != nil {
 		return nil, err
@@ -313,12 +327,12 @@ func (m *Mgmt) VersionSnapshot(note, by string) (*VersionMeta, error) {
 // VersionRestore makes a recorded version the live configuration (itself
 // recorded as a new version).  On a replica the shared part must be accepted
 // by the primary, like any other edit.
-func (m *Mgmt) VersionRestore(id, by string) (*DaemonConfig, error) {
+func (m *Mgmt) VersionRestore(id, by string) (*core.DaemonConfig, error) {
 	meta, cfg, err := m.versions.Get(id)
 	if err != nil {
 		return nil, err
 	}
-	dc := newDaemonConfig()
+	dc := core.NewDaemonConfig()
 	if err := json.Unmarshal(cfg, dc); err != nil {
 		return nil, err
 	}
@@ -328,7 +342,7 @@ func (m *Mgmt) VersionRestore(id, by string) (*DaemonConfig, error) {
 			m.versions.Record(raw, by, "before restoring version "+id, false)
 		}
 	}
-	m.keepNodePaused(dc)
+	m.KeepNodePaused(dc)
 	if err := m.PutConfig(dc, by, "restored version "+meta.ID); err != nil {
 		return nil, err
 	}
@@ -346,34 +360,29 @@ func (m *Mgmt) shareCert() bool {
 	return err == nil && dc.Cluster.ShareCert
 }
 
-type adminCert struct {
-	CertPEM string `json:"cert_pem"`
-	KeyPEM  string `json:"key_pem"`
-}
-
-func (m *Mgmt) TLSInstall(certPEM, keyPEM, by string) (CertInfo, []string, error) {
-	if m.shareCert() && m.cl.Snapshot().Role == RoleReplica {
+func (m *Mgmt) TLSInstall(certPEM, keyPEM, by string) (core.CertInfo, []string, error) {
+	if m.shareCert() && m.cl.Snapshot().Role == cluster.RoleReplica {
 		// the primary validates and installs it; it comes back via sync
-		raw, err := m.cl.forwardAdmin("cert-install", by, adminCert{certPEM, keyPEM})
+		raw, err := m.cl.ForwardAdmin("cert-install", by, core.AdminCert{CertPEM: certPEM, KeyPEM: keyPEM})
 		if err != nil {
-			return CertInfo{}, nil, fmt.Errorf("this node is a replica: the primary must install the certificate, and that failed: %w", err)
+			return core.CertInfo{}, nil, fmt.Errorf("this node is a replica: the primary must install the certificate, and that failed: %w", err)
 		}
 		var res struct {
 			Warnings []string `json:"warnings"`
 		}
 		json.Unmarshal(raw, &res)
-		m.cl.syncNow()
+		m.cl.SyncNow()
 		return m.certs.Status(), res.Warnings, nil
 	}
-	return m.certs.Install([]byte(certPEM), []byte(keyPEM), by, certSourceInstalled)
+	return m.certs.Install([]byte(certPEM), []byte(keyPEM), by, core.CertSourceInstalled)
 }
 
-func (m *Mgmt) TLSRevert(by string) (CertInfo, error) {
-	if m.shareCert() && m.cl.Snapshot().Role == RoleReplica {
-		if _, err := m.cl.forwardAdmin("cert-revert", by, nil); err != nil {
-			return CertInfo{}, err
+func (m *Mgmt) TLSRevert(by string) (core.CertInfo, error) {
+	if m.shareCert() && m.cl.Snapshot().Role == cluster.RoleReplica {
+		if _, err := m.cl.ForwardAdmin("cert-revert", by, nil); err != nil {
+			return core.CertInfo{}, err
 		}
-		m.cl.syncNow()
+		m.cl.SyncNow()
 		return m.certs.Status(), nil
 	}
 	return m.certs.Revert(by)
@@ -386,7 +395,7 @@ func (m *Mgmt) UpdateUpload(body []byte, by string) (string, error) {
 	if len(body) == 0 {
 		return "", errors.New("empty upload")
 	}
-	if len(body) > maxUploadBytes {
+	if len(body) > core.MaxUploadBytes {
 		return "", errors.New("upload too large")
 	}
 	ver, err := m.upd.ExtractSource(body)
@@ -394,9 +403,9 @@ func (m *Mgmt) UpdateUpload(body []byte, by string) (string, error) {
 		return "", fmt.Errorf("rejected: %w", err)
 	}
 	m.upd.ReleaseSource() // staged on purpose: it may be offered to the cluster
-	m.upd.Record(UpdateEvent{Node: m.cl.selfAddrForEvents(), Kind: "uploaded", To: ver, By: by,
-		Detail: fmt.Sprintf("source v%s staged (running v%s)", ver, version())})
-	infof("update: source v%s staged by %s", ver, by)
+	m.upd.Record(core.UpdateEvent{Node: m.cl.SelfAddrForEvents(), Kind: "uploaded", To: ver, By: by,
+		Detail: fmt.Sprintf("source v%s staged (running v%s)", ver, core.Version())})
+	core.Infof("update: source v%s staged by %s", ver, by)
 	return ver, nil
 }
 
@@ -408,8 +417,8 @@ func (m *Mgmt) UpdateApplyLocal(by string, force bool) (string, error) {
 	switch {
 	case target == "":
 		return "", errors.New("no source tree staged: upload a release archive first")
-	case !versionGreater(target, version()):
-		return "", fmt.Errorf("the staged source (v%s) is not newer than the running version (v%s)", target, version())
+	case !core.VersionGreater(target, core.Version()):
+		return "", fmt.Errorf("the staged source (v%s) is not newer than the running version (v%s)", target, core.Version())
 	case m.upd.Busy():
 		return "", errors.New("an update is already in progress on this node")
 	}
@@ -417,8 +426,8 @@ func (m *Mgmt) UpdateApplyLocal(by string, force bool) (string, error) {
 		return "", fmt.Errorf("not safe to update this node now: %s (to update anyway: filedir --update-apply --yes, or confirm in the GUI)", why)
 	}
 	go func() {
-		if _, err := m.upd.Apply(context.Background(), m.cl.selfAddrForEvents(), by); err != nil {
-			debugf("update: %v", err)
+		if _, err := m.upd.Apply(context.Background(), m.cl.SelfAddrForEvents(), by); err != nil {
+			core.Debugf("update: %v", err)
 			return
 		}
 		m.scheduleRestart(force)
@@ -437,7 +446,7 @@ var restartRecheck = 2 * time.Second
 // failed.  force skips the wait (the operator confirmed it).
 func (m *Mgmt) scheduleRestart(force bool) {
 	if m.restartFn == nil {
-		warnf("update: installed, but this process cannot restart itself — restart filedir to run the new version")
+		core.Warnf("update: installed, but this process cannot restart itself — restart filedir to run the new version")
 		return
 	}
 	go func() {
@@ -488,7 +497,7 @@ func (m *Mgmt) UpdateCancel(nodes []string, by string) error {
 // UpdateRepo sets the repository "Fetch from online" downloads from (a GitHub URL or owner/repo; empty or "default" for the
 // default one); shared by the cluster.
 func (m *Mgmt) UpdateRepo(repo, by string) error {
-	norm, err := normalizeRepo(repo)
+	norm, err := web.NormalizeRepo(repo)
 	if err != nil {
 		return err
 	}
@@ -504,21 +513,21 @@ func (m *Mgmt) UpdateAuto(on bool, by string) error {
 // runOnPrimary executes an admin write on the primary: here if this node is
 // the primary (or not clustered), otherwise forwarded.
 func (m *Mgmt) runOnPrimary(op, by string, payload any) (json.RawMessage, error) {
-	if !m.cl.Enabled() || m.cl.Snapshot().Role == RolePrimary {
+	if !m.cl.Enabled() || m.cl.Snapshot().Role == cluster.RolePrimary {
 		b, _ := json.Marshal(payload)
-		return m.execAdminOp(op, by, b)
+		return m.ExecAdminOp(op, by, b)
 	}
-	return m.cl.forwardAdmin(op, by, payload)
+	return m.cl.ForwardAdmin(op, by, payload)
 }
 
 type adminSharedConfig struct {
-	Shared SharedConfig `json:"shared"`
-	Seeds  []GroupSeed  `json:"seeds"`
-	Base   string       `json:"base,omitempty"` // what the page read (configBase): the primary refuses when its own settings are not those
+	Shared core.SharedConfig   `json:"shared"`
+	Seeds  []cluster.GroupSeed `json:"seeds"`
+	Base   string              `json:"base,omitempty"` // what the page read (configBase): the primary refuses when its own settings are not those
 }
 
 // execAdminOp runs a write on this node, which must be the primary.
-func (m *Mgmt) execAdminOp(op, by string, payload json.RawMessage) (json.RawMessage, error) {
+func (m *Mgmt) ExecAdminOp(op, by string, payload json.RawMessage) (json.RawMessage, error) {
 	ok := func(v any) (json.RawMessage, error) { b, _ := json.Marshal(v); return b, nil }
 	switch op {
 	case "shared-config":
@@ -537,14 +546,14 @@ func (m *Mgmt) execAdminOp(op, by string, payload json.RawMessage) (json.RawMess
 		}
 		// The replica checked the page's base against its own copy, which can be behind the primary's (an import made on the primary a
 		// moment ago): only the primary knows what is really saved, so it checks too, or the replica's old copy overwrites it.
-		if p.Base != "" && p.Base != configBase(cur) {
-			return nil, ErrConfigChanged
+		if p.Base != "" && p.Base != core.ConfigBase(cur) {
+			return nil, core.ErrConfigChanged
 		}
-		if _, err := mergeShared(cur, p.Shared, p.Seeds); err != nil {
+		if _, err := cluster.MergeShared(cur, p.Shared, p.Seeds); err != nil {
 			return nil, err
 		}
 		m.versions.Expect(by, "shared settings changed on a replica")
-		if err := cur.save(m.confPath); err != nil {
+		if err := cur.Save(m.confPath); err != nil {
 			return nil, err
 		}
 		if m.reloadFn != nil {
@@ -554,11 +563,11 @@ func (m *Mgmt) execAdminOp(op, by string, payload json.RawMessage) (json.RawMess
 		}
 		return ok(map[string]any{"rev": m.cl.Snapshot().SharedRev})
 	case "cert-install":
-		var p adminCert
+		var p core.AdminCert
 		if err := json.Unmarshal(payload, &p); err != nil {
 			return nil, err
 		}
-		info, warns, err := m.certs.Install([]byte(p.CertPEM), []byte(p.KeyPEM), by, certSourceInstalled)
+		info, warns, err := m.certs.Install([]byte(p.CertPEM), []byte(p.KeyPEM), by, core.CertSourceInstalled)
 		if err != nil {
 			return nil, err
 		}
@@ -579,13 +588,13 @@ func (m *Mgmt) execAdminOp(op, by string, payload json.RawMessage) (json.RawMess
 		case "update-cancel", "update-done":
 			m.upd.Cancel(p.Nodes, by)
 		case "update-auto":
-			m.upd.SetAuto(p.Enabled, by, m.cl.selfAddrForEvents())
+			m.upd.SetAuto(p.Enabled, by, m.cl.SelfAddrForEvents())
 		case "update-repo":
-			norm, err := normalizeRepo(p.Repo)
+			norm, err := web.NormalizeRepo(p.Repo)
 			if err != nil {
 				return nil, err
 			}
-			m.upd.SetRepo(norm, by, m.cl.selfAddrForEvents())
+			m.upd.SetRepo(norm, by, m.cl.SelfAddrForEvents())
 		}
 		return ok(map[string]any{})
 	}
@@ -594,55 +603,40 @@ func (m *Mgmt) execAdminOp(op, by string, payload json.RawMessage) (json.RawMess
 
 // UpdateView is the update status for the CLI/GUI.
 type UpdateView struct {
-	Running       string         `json:"running"`
-	SourceVersion string         `json:"source_version"`
-	Intent        UpdateIntent   `json:"intent"`
-	Nodes         []UpdateNode   `json:"nodes"`
-	History       []UpdateEvent  `json:"history"`
-	Toolchain     string         `json:"toolchain"`
-	Notice        string         `json:"notice,omitempty"`
-	Busy          bool           `json:"busy"`
-	Phase         string         `json:"phase,omitempty"`
-	Self          string         `json:"self"`
-	Clustered     bool           `json:"clustered"`
-	Last          *UpdateEvent   `json:"last,omitempty"`
-	Extra         map[string]any `json:"extra,omitempty"`
-	Waiting       string         `json:"waiting,omitempty"` // why this node is holding back its queued update
-}
-
-type UpdateNode struct {
-	Addr      string `json:"addr"`
-	Self      bool   `json:"self"`
-	Reachable bool   `json:"reachable"`
-	Running   string `json:"running"`
-	Source    string `json:"source"`
-	Queued    bool   `json:"queued"`
-	Updating  bool   `json:"updating"`
-	Failed    string `json:"failed,omitempty"`
-	SoakSec   int    `json:"soak_sec,omitempty"`
-	// Restarting: not answering, but it was installing an update when last seen (see PeerView.Restarting)
-	Restarting bool `json:"restarting,omitempty"`
-	Behind     bool `json:"behind"`
+	Running       string             `json:"running"`
+	SourceVersion string             `json:"source_version"`
+	Intent        core.UpdateIntent  `json:"intent"`
+	Nodes         []core.UpdateNode  `json:"nodes"`
+	History       []core.UpdateEvent `json:"history"`
+	Toolchain     string             `json:"toolchain"`
+	Notice        string             `json:"notice,omitempty"`
+	Busy          bool               `json:"busy"`
+	Phase         string             `json:"phase,omitempty"`
+	Self          string             `json:"self"`
+	Clustered     bool               `json:"clustered"`
+	Last          *core.UpdateEvent  `json:"last,omitempty"`
+	Extra         map[string]any     `json:"extra,omitempty"`
+	Waiting       string             `json:"waiting,omitempty"` // why this node is holding back its queued update
 }
 
 func (m *Mgmt) UpdateStatus() UpdateView {
 	// History(0) is every event kept: the GUI pages through them.
 	v := UpdateView{
-		Running: version(), SourceVersion: m.upd.SourceVersion(), Intent: m.upd.Intent(),
+		Running: core.Version(), SourceVersion: m.upd.SourceVersion(), Intent: m.upd.Intent(),
 		History: m.upd.History(0), Busy: m.upd.Busy(), Phase: m.upd.Phase(), Notice: m.upd.RolledBackNotice(),
-		Self: m.cl.selfAddrForEvents(), Clustered: m.cl.Enabled(), Last: m.upd.LastEvent(), Waiting: m.upd.Waiting(),
+		Self: m.cl.SelfAddrForEvents(), Clustered: m.cl.Enabled(), Last: m.upd.LastEvent(), Waiting: m.upd.Waiting(),
 	}
-	if g, err := m.upd.findGo(); err == nil {
+	if g, err := m.upd.FindGo(); err == nil {
 		v.Toolchain = g
 	}
-	nodes := m.cl.updateNodes()
+	nodes := m.cl.UpdateNodes()
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Addr < nodes[j].Addr })
 	v.Nodes = nodes
 	return v
 }
 
 // localGwIPs is this node's addresses in the gateway protocol (nil before the supervisor exists).
-func (m *Mgmt) localGwIPs() []string {
+func (m *Mgmt) LocalGwIPs() []string {
 	if m.gwIPsFn == nil {
 		return nil
 	}
@@ -655,7 +649,7 @@ const gatewayNamesFromVersion = 3
 // gatewayNamesNeedNewNodes refuses a change to a gateway's VIP FQDN or Anycast FQDN while a node of the cluster runs a version that does
 // not know them: that node would drop the names when the primary's settings reach it (or, as the primary, when it shares them), and they
 // would disappear from every node a moment after they were saved.  Said now, with the node's name, instead of lost silently.
-func gatewayNamesNeedNewNodes(cur, dc *DaemonConfig, peers []PeerView) error {
+func gatewayNamesNeedNewNodes(cur, dc *core.DaemonConfig, peers []core.PeerView) error {
 	had := map[int][2]string{}
 	if cur != nil {
 		for _, g := range cur.Groups {
@@ -676,7 +670,7 @@ func gatewayNamesNeedNewNodes(cur, dc *DaemonConfig, peers []PeerView) error {
 			continue
 		}
 		if n, err := strconv.Atoi(strings.TrimPrefix(strings.TrimSpace(p.Version), "v")); err == nil && n < gatewayNamesFromVersion {
-			name := firstNonEmpty(p.Hostname, p.Addr)
+			name := core.FirstNonEmpty(p.Hostname, p.Addr)
 			return fmt.Errorf("node %s runs version %d, which drops the VIP FQDN and Anycast FQDN when it shares the settings: update it to version %d or later (Operate ▸ Upgrade), then set the names", name, n, gatewayNamesFromVersion)
 		}
 	}

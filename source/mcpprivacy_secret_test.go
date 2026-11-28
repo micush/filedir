@@ -1,3 +1,3 @@
 package main
 
-import ()
+// Emptied in v120: its code moved to .

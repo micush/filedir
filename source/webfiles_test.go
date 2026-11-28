@@ -13,11 +13,15 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"filedir/internal/core"
+	"filedir/internal/files"
+	"filedir/internal/mcp"
+	"filedir/internal/web"
 )
 
 // filesAuth: "pat" is in the files group, "rita" in the read-only one, "alice" is an administrator, "bob" has a password and no group.
@@ -44,7 +48,7 @@ func (f *filesAuth) Authenticate(service, user, pass string) error {
 
 type siteEnv struct {
 	t    *testing.T
-	ws   *WebServer
+	ws   *web.WebServer
 	site *httptest.Server
 	adm  *httptest.Server
 	root string
@@ -58,41 +62,42 @@ type siteClient struct {
 
 func newSiteEnv(t *testing.T, groups bool) *siteEnv {
 	t.Helper()
-	failDelay = time.Millisecond
+	web.FailDelay = time.Millisecond
 	dir := t.TempDir()
-	dc := newDaemonConfig()
+	dc := core.NewDaemonConfig()
 	dc.Cluster.Enabled = false
 	mg, err := NewMgmt(filepath.Join(dir, "filedir.conf"), filepath.Join(dir, "state"), dc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sup := NewSupervisor(context.Background(), newDaemonConfig())
+	sup := core.NewSupervisor(context.Background(), core.NewDaemonConfig())
 	st := NewStatusServer("", sup)
 	st.mg = mg
-	ws := NewWebServer(mg, st, &filesAuth{})
-	pol := defaultWeb()
+	ws := web.NewWebServer(mg, st, &filesAuth{})
+	mcp.NewMCPListeners(ws)
+	pol := core.DefaultWeb()
 	pol.MaxFailedLogins = 1000
 	if groups {
 		pol.FilesGroup, pol.FilesReadGroup = "users", "viewers"
 	} else {
 		pol.Group, pol.ReadGroup = "", "" // no group at all: nobody could sign in
 	}
-	ws.policy.Store(&pol)
+	ws.Policy.Store(&pol)
 	e := &siteEnv{t: t, ws: ws, root: filepath.Join(dir, "data")}
-	e.site = httptest.NewServer(ws.filesSiteHandler())
+	e.site = httptest.NewServer(ws.FilesSiteHandler())
 	e.adm = httptest.NewServer(ws.Handler())
 	t.Cleanup(func() { e.site.Close(); e.adm.Close() })
-	s := newFdService(nil, mg)
-	s.cfgFn = func() FilesConfig {
-		return FilesConfig{Folders: []FolderCfg{{ID: "docs", Path: e.root, Ignore: []string{"*.tmp", ".git/"}}}}
+	s := files.NewFdService(nil, mg.cl, mg.stateDir)
+	s.CfgFn = func() core.FilesConfig {
+		return core.FilesConfig{Folders: []core.FolderCfg{{ID: "docs", Path: e.root, Ignore: []string{"*.tmp", ".git/"}}}}
 	}
-	fdSvc = s
+	files.FdSvc = s
 	t.Cleanup(s.Stop)
-	s.reconcile()
+	s.Reconcile()
 	os.MkdirAll(filepath.Join(e.root, "sub"), 0o755)
 	os.WriteFile(filepath.Join(e.root, "a.txt"), []byte("alpha"), 0o644)
 	os.WriteFile(filepath.Join(e.root, "sub", "b.txt"), []byte("beta"), 0o644)
-	s.scanAll()
+	s.ScanAll()
 	return e
 }
 
@@ -135,13 +140,13 @@ func (c *siteClient) login(user, pass string) int {
 	c.cookie, c.csrf = "", ""
 	if code == 200 {
 		for _, ck := range (&http.Response{Header: h}).Cookies() {
-			if ck.Name == filesCookie {
+			if ck.Name == web.FilesCookie {
 				c.cookie = ck.Name + "=" + ck.Value
 				if !ck.HttpOnly || !ck.Secure || ck.SameSite != http.SameSiteStrictMode || ck.Path != "/" {
 					c.e.t.Fatalf("cookie flags: %+v", ck)
 				}
 			}
-			if ck.Name == sessionCookie {
+			if ck.Name == web.SessionCookie {
 				c.e.t.Fatal("the files site set the management GUI's cookie")
 			}
 		}
@@ -161,7 +166,7 @@ func (c *siteClient) login(user, pass string) int {
 func TestFilesSiteIsAlwaysOn(t *testing.T) {
 	e := newSiteEnv(t, false)
 	c := &siteClient{e: e}
-	for _, p := range []string{"/", "/app.js", "/style.css", "/api/login/state"} {
+	for _, p := range []string{"/", "/app/core.js", "/app/files.js", "/app/boot.js", "/style.css", "/api/login/state"} {
 		if code, _, _ := c.req(e.site.URL, "GET", p, nil); code != 200 {
 			t.Errorf("GET %s with no group set: %d", p, code)
 		}
@@ -182,8 +187,12 @@ func TestFilesSiteSignInAndWhatItServes(t *testing.T) {
 	if code != 200 || !strings.Contains(string(b), `data-site="files"`) || strings.Contains(string(b), "help.js") {
 		t.Fatalf("page: %d %s", code, b)
 	}
-	if code, _, _ := c.req(e.site.URL, "GET", "/app.js", nil); code != 200 {
-		t.Fatalf("app.js: %d", code)
+	if code, _, _ := c.req(e.site.URL, "GET", "/app/files.js", nil); code != 200 {
+		t.Fatalf("app/files.js: %d", code)
+	}
+	// the scripts of the management GUI's pages are not served here
+	if code, _, _ := c.req(e.site.URL, "GET", "/app/settings.js", nil); code != http.StatusNotFound {
+		t.Fatalf("app/settings.js on the files site: %d", code)
 	}
 	// who may sign in
 	if code := c.login("bob", "pw"); code != 401 {
@@ -201,7 +210,7 @@ func TestFilesSiteSignInAndWhatItServes(t *testing.T) {
 	// browsing
 	code, b, _ = c.req(e.site.URL, "GET", "/api/files/list?folder=docs", nil)
 	var l struct {
-		Data struct{ Entries []FileView }
+		Data struct{ Entries []files.FileView }
 	}
 	json.Unmarshal(b, &l)
 	if code != 200 || len(l.Data.Entries) != 2 || l.Data.Entries[0].Name != "sub" || l.Data.Entries[0].By != "" {
@@ -211,7 +220,7 @@ func TestFilesSiteSignInAndWhatItServes(t *testing.T) {
 	code, b, _ = c.req(e.site.URL, "GET", "/api/files/search?q=SUB%20B.TXT", nil)
 	var sr struct {
 		Data struct {
-			Entries   []FileHit
+			Entries   []files.FileHit
 			Total     int
 			Truncated bool
 		}
@@ -325,8 +334,8 @@ func TestFilesSiteServesNothingOfTheCluster(t *testing.T) {
 		}
 	}
 	// a files session is nothing on the management GUI, even under the GUI's own cookie name
-	tok := strings.TrimPrefix(c.cookie, filesCookie+"=")
-	for _, ck := range []string{c.cookie, sessionCookie + "=" + tok} {
+	tok := strings.TrimPrefix(c.cookie, web.FilesCookie+"=")
+	for _, ck := range []string{c.cookie, web.SessionCookie + "=" + tok} {
 		cc := &siteClient{e: e, cookie: ck}
 		if code, _, _ := cc.req(e.adm.URL, "GET", "/api/session", nil); code != 401 {
 			t.Errorf("a files session on the management GUI (%s...): %d", ck[:12], code)
@@ -343,11 +352,11 @@ func TestFilesSiteServesNothingOfTheCluster(t *testing.T) {
 	}
 	var atok string
 	for _, ck := range (&http.Response{Header: h}).Cookies() {
-		if ck.Name == sessionCookie {
+		if ck.Name == web.SessionCookie {
 			atok = ck.Value
 		}
 	}
-	for _, name := range []string{sessionCookie, filesCookie} {
+	for _, name := range []string{web.SessionCookie, web.FilesCookie} {
 		cc := &siteClient{e: e, cookie: name + "=" + atok}
 		if code, _, _ := cc.req(e.site.URL, "GET", "/api/session", nil); code != 401 {
 			t.Errorf("an administrator's session on the files site under %s: %d", name, code)
@@ -366,15 +375,15 @@ func TestFilesSiteGroupLeftEndsTheSession(t *testing.T) {
 	e := newSiteEnv(t, true)
 	c := &siteClient{e: e}
 	c.login("pat", "pw")
-	e.ws.mu.Lock()
-	for _, s := range e.ws.sessions {
-		s.checked = time.Now().Add(-time.Hour) // due for the group check
+	e.ws.Mu.Lock()
+	for _, s := range e.ws.Sessions {
+		s.Checked = time.Now().Add(-time.Hour) // due for the group check
 	}
-	e.ws.mu.Unlock()
-	pol := defaultWeb()
+	e.ws.Mu.Unlock()
+	pol := core.DefaultWeb()
 	pol.FilesGroup = "someone-else" // pat is no longer in a files group
 	pol.FilesReadGroup = "viewers"
-	e.ws.policy.Store(&pol)
+	e.ws.Policy.Store(&pol)
 	// InGroup answers an error for an unknown group: the session must end, not stay
 	if code, _, _ := c.req(e.site.URL, "GET", "/api/session", nil); code != 401 {
 		t.Fatalf("a user who left the group kept the session: %d", code)
@@ -386,13 +395,13 @@ func TestFilesSiteGroupLeftEndsTheSession(t *testing.T) {
 // memShare joins WebServers in one process the way the cluster joins nodes.
 type memShare struct {
 	mu    sync.Mutex
-	self  *WebServer
-	peers []*WebServer
+	self  *web.WebServer
+	peers []*web.WebServer
 	down  bool
 	calls map[string]int
 }
 
-func (m *memShare) others() []*WebServer {
+func (m *memShare) others() []*web.WebServer {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.down {
@@ -408,22 +417,22 @@ func (m *memShare) count(op string) {
 	m.calls[op]++
 	m.mu.Unlock()
 }
-func (m *memShare) put(r sessionRec) {
+func (m *memShare) Put(r web.SessionRec) {
 	m.count("put")
 	for _, p := range m.others() {
-		p.sessionFromPeer(sessMsg{Op: "put", Rec: &r})
+		p.SessionFromPeer(web.SessMsg{Op: "put", Rec: &r})
 	}
 }
-func (m *memShare) del(k string) {
+func (m *memShare) Del(k string) {
 	m.count("del")
 	for _, p := range m.others() {
-		p.sessionFromPeer(sessMsg{Op: "del", Key: k})
+		p.SessionFromPeer(web.SessMsg{Op: "del", Key: k})
 	}
 }
-func (m *memShare) get(k string) *sessionRec {
+func (m *memShare) Get(k string) *web.SessionRec {
 	m.count("get")
 	for _, p := range m.others() {
-		if r := p.sessionFromPeer(sessMsg{Op: "get", Key: k}).Rec; r != nil {
+		if r := p.SessionFromPeer(web.SessMsg{Op: "get", Key: k}).Rec; r != nil {
 			return r
 		}
 	}
@@ -432,15 +441,15 @@ func (m *memShare) get(k string) *sessionRec {
 
 func twoSites(t *testing.T) (a, b *siteEnv, sa, sb *memShare) {
 	a, b = newSiteEnv(t, true), newSiteEnv(t, true)
-	sa, sb = &memShare{self: a.ws, peers: []*WebServer{b.ws}}, &memShare{self: b.ws, peers: []*WebServer{a.ws}}
-	a.ws.share, b.ws.share = sa, sb
+	sa, sb = &memShare{self: a.ws, peers: []*web.WebServer{b.ws}}, &memShare{self: b.ws, peers: []*web.WebServer{a.ws}}
+	a.ws.Share, b.ws.Share = sa, sb
 	return
 }
 
 func (e *siteEnv) has(key string) bool {
-	e.ws.mu.Lock()
-	defer e.ws.mu.Unlock()
-	return e.ws.sessions[key] != nil
+	e.ws.Mu.Lock()
+	defer e.ws.Mu.Unlock()
+	return e.ws.Sessions[key] != nil
 }
 
 func TestFilesSessionFollowsThePersonToAnotherNode(t *testing.T) {
@@ -449,7 +458,7 @@ func TestFilesSessionFollowsThePersonToAnotherNode(t *testing.T) {
 	if ca.login("pat", "pw") != 200 {
 		t.Fatal("login on A")
 	}
-	key := sessKey(strings.TrimPrefix(ca.cookie, filesCookie+"="))
+	key := web.SessKey(strings.TrimPrefix(ca.cookie, web.FilesCookie+"="))
 	if !b.has(key) {
 		t.Fatal("B was not told of the session when it was made")
 	}
@@ -462,9 +471,9 @@ func TestFilesSessionFollowsThePersonToAnotherNode(t *testing.T) {
 		t.Fatalf("a write on B with A's CSRF token: %d", code)
 	}
 	// B missed the message (it was down): it asks the others when it meets the cookie
-	b.ws.mu.Lock()
-	delete(b.ws.sessions, key)
-	b.ws.mu.Unlock()
+	b.ws.Mu.Lock()
+	delete(b.ws.Sessions, key)
+	b.ws.Mu.Unlock()
 	if code, _, _ := cb.req(b.site.URL, "GET", "/api/session", nil); code != 200 {
 		t.Fatalf("B did not take the session over from A: %d", code)
 	}
@@ -480,8 +489,8 @@ func TestFilesSessionFollowsThePersonToAnotherNode(t *testing.T) {
 	if code, _, _ := ca2.req(a.site.URL, "GET", "/api/session", nil); code != 401 {
 		t.Fatalf("the session still works on A after sign-out: %d", code)
 	}
-	rec := sessionRec{Key: key, User: "pat", CSRF: ca.csrf, Created: time.Now().Unix(), Last: time.Now().Unix(), Site: siteFiles}
-	if a.ws.sessionFromPeer(sessMsg{Op: "put", Rec: &rec}); a.has(key) {
+	rec := web.SessionRec{Key: key, User: "pat", CSRF: ca.csrf, Created: time.Now().Unix(), Last: time.Now().Unix(), Site: core.SiteFiles}
+	if a.ws.SessionFromPeer(web.SessMsg{Op: "put", Rec: &rec}); a.has(key) {
 		t.Fatal("a late copy brought a signed-out session back")
 	}
 }
@@ -497,67 +506,67 @@ func TestFilesSessionActivityHoldsTheIdleTimeEverywhere(t *testing.T) {
 	a, b, _, _ := twoSites(t)
 	ca := &siteClient{e: a}
 	ca.login("pat", "pw")
-	key := sessKey(strings.TrimPrefix(ca.cookie, filesCookie+"="))
-	idle := a.ws.policy.Load().sessionIdle()
+	key := web.SessKey(strings.TrimPrefix(ca.cookie, web.FilesCookie+"="))
+	idle := a.ws.Policy.Load().SessionIdle()
 	// on B the session was last used nearly an idle time ago; the person has been busy on A
-	b.ws.mu.Lock()
-	b.ws.sessions[key].last = time.Now().Add(-idle + time.Minute)
-	b.ws.mu.Unlock()
-	a.ws.mu.Lock()
-	a.ws.sessions[key].pushed = time.Now().Add(-time.Minute)
-	a.ws.mu.Unlock()
+	b.ws.Mu.Lock()
+	b.ws.Sessions[key].Last = time.Now().Add(-idle + time.Minute)
+	b.ws.Mu.Unlock()
+	a.ws.Mu.Lock()
+	a.ws.Sessions[key].Pushed = time.Now().Add(-time.Minute)
+	a.ws.Mu.Unlock()
 	ca.req(a.site.URL, "GET", "/api/session", nil) // activity on A, which tells B
 	waitUntil(t, func() bool {
-		b.ws.mu.Lock()
-		defer b.ws.mu.Unlock()
-		return time.Since(b.ws.sessions[key].last) < 30*time.Second
+		b.ws.Mu.Lock()
+		defer b.ws.Mu.Unlock()
+		return time.Since(b.ws.Sessions[key].Last) < 30*time.Second
 	}, "B learned of the activity")
 }
 
 func TestFilesSessionRefusesWhatAStrangerWouldSend(t *testing.T) {
 	a := newSiteEnv(t, true)
 	now := time.Now().Unix()
-	good := sessionRec{Key: strings.Repeat("a", 64), User: "pat", CSRF: "c", Created: now, Last: now, Site: siteFiles}
-	bad := []sessionRec{}
-	for _, f := range []func(r *sessionRec){
-		func(r *sessionRec) { r.Site = "" },                     // not a files session: never taken
-		func(r *sessionRec) { r.Site = "admin" },                //
-		func(r *sessionRec) { r.Key = "short" },                 // not a key
-		func(r *sessionRec) { r.Key = strings.Repeat("Z", 64) }, //
-		func(r *sessionRec) { r.User = "" },
-		func(r *sessionRec) { r.User = "a/b" },
-		func(r *sessionRec) { r.CSRF = "" },
-		func(r *sessionRec) { r.Created = now - int64(sessionMaxAge.Seconds()) - 10 },
-		func(r *sessionRec) { r.Last = now - int64(24*time.Hour.Seconds()) },
-		func(r *sessionRec) { r.Created = now + 3600 },
+	good := web.SessionRec{Key: strings.Repeat("a", 64), User: "pat", CSRF: "c", Created: now, Last: now, Site: core.SiteFiles}
+	bad := []web.SessionRec{}
+	for _, f := range []func(r *web.SessionRec){
+		func(r *web.SessionRec) { r.Site = "" },                     // not a files session: never taken
+		func(r *web.SessionRec) { r.Site = "admin" },                //
+		func(r *web.SessionRec) { r.Key = "short" },                 // not a key
+		func(r *web.SessionRec) { r.Key = strings.Repeat("Z", 64) }, //
+		func(r *web.SessionRec) { r.User = "" },
+		func(r *web.SessionRec) { r.User = "a/b" },
+		func(r *web.SessionRec) { r.CSRF = "" },
+		func(r *web.SessionRec) { r.Created = now - int64(web.SessionMaxAge.Seconds()) - 10 },
+		func(r *web.SessionRec) { r.Last = now - int64(24*time.Hour.Seconds()) },
+		func(r *web.SessionRec) { r.Created = now + 3600 },
 	} {
 		r := good
 		f(&r)
 		bad = append(bad, r)
 	}
 	for i, r := range bad {
-		a.ws.sessionFromPeer(sessMsg{Op: "put", Rec: &r})
-		if len(a.ws.sessions) != 0 {
+		a.ws.SessionFromPeer(web.SessMsg{Op: "put", Rec: &r})
+		if len(a.ws.Sessions) != 0 {
 			t.Fatalf("bad record %d was taken: %+v", i, r)
 		}
 	}
-	a.ws.sessionFromPeer(sessMsg{Op: "put", Rec: &good})
+	a.ws.SessionFromPeer(web.SessMsg{Op: "put", Rec: &good})
 	if !a.has(good.Key) {
 		t.Fatal("a good record was refused")
 	}
 	// a management GUI session cannot be overwritten or removed through the files messages
 	adminKey := strings.Repeat("b", 64)
-	a.ws.sessions[adminKey] = &session{user: "alice", csrf: "x", created: time.Now(), last: time.Now()}
-	a.ws.sessionFromPeer(sessMsg{Op: "del", Key: adminKey})
+	a.ws.Sessions[adminKey] = &core.Session{User: "alice", Csrf: "x", Created: time.Now(), Last: time.Now()}
+	a.ws.SessionFromPeer(web.SessMsg{Op: "del", Key: adminKey})
 	if !a.has(adminKey) {
 		t.Fatal("a peer ended a management session")
 	}
-	if r := a.ws.sessionFromPeer(sessMsg{Op: "get", Key: adminKey}).Rec; r != nil {
+	if r := a.ws.SessionFromPeer(web.SessMsg{Op: "get", Key: adminKey}).Rec; r != nil {
 		t.Fatal("a peer was given a management session")
 	}
-	over := sessionRec{Key: adminKey, User: "mallory", CSRF: "m", Created: now, Last: now, Site: siteFiles}
-	a.ws.sessionFromPeer(sessMsg{Op: "put", Rec: &over})
-	if a.ws.sessions[adminKey].user != "alice" {
+	over := web.SessionRec{Key: adminKey, User: "mallory", CSRF: "m", Created: now, Last: now, Site: core.SiteFiles}
+	a.ws.SessionFromPeer(web.SessMsg{Op: "put", Rec: &over})
+	if a.ws.Sessions[adminKey].User != "alice" {
 		t.Fatal("a peer replaced a management session")
 	}
 }
@@ -567,13 +576,13 @@ func TestFilesSessionUnknownCookiesAreNotPassedAround(t *testing.T) {
 	a, _, sa, _ := twoSites(t)
 	c := &siteClient{e: a}
 	// not the shape of a token: nobody is asked
-	c.cookie = filesCookie + "=nonsense"
+	c.cookie = web.FilesCookie + "=nonsense"
 	c.req(a.site.URL, "GET", "/api/session", nil)
 	if sa.calls["get"] != 0 {
 		t.Fatalf("a cookie that is not a token was asked about: %d", sa.calls["get"])
 	}
 	// the same unknown token twice: asked once
-	c.cookie = filesCookie + "=" + randToken()
+	c.cookie = web.FilesCookie + "=" + web.RandToken()
 	c.req(a.site.URL, "GET", "/api/session", nil)
 	c.req(a.site.URL, "GET", "/api/session", nil)
 	if sa.calls["get"] != 1 {
@@ -581,10 +590,10 @@ func TestFilesSessionUnknownCookiesAreNotPassedAround(t *testing.T) {
 	}
 	// many different ones: the number of questions is bounded
 	for i := 0; i < 500; i++ {
-		c.cookie = filesCookie + "=" + randToken()
+		c.cookie = web.FilesCookie + "=" + web.RandToken()
 		c.req(a.site.URL, "GET", "/api/session", nil)
 	}
-	if sa.calls["get"] > int(fetchBurst)+20 {
+	if sa.calls["get"] > int(web.FetchBurst)+20 {
 		t.Fatalf("500 made-up cookies caused %d questions to the other nodes", sa.calls["get"])
 	}
 }
@@ -593,12 +602,13 @@ func TestFilesSessionsSurviveARestartAndStaySeparate(t *testing.T) {
 	e := newSiteEnv(t, true)
 	c := &siteClient{e: e}
 	c.login("pat", "pw")
-	e.ws.saveSessions()
-	ws2 := NewWebServer(e.ws.mg, nil, &filesAuth{})
-	pol := defaultWeb()
+	e.ws.SaveSessions()
+	ws2 := web.NewWebServer(e.ws.Mg, nil, &filesAuth{})
+	mcp.NewMCPListeners(ws2)
+	pol := core.DefaultWeb()
 	pol.FilesGroup = "users"
-	ws2.policy.Store(&pol)
-	site2 := httptest.NewServer(ws2.filesSiteHandler())
+	ws2.Policy.Store(&pol)
+	site2 := httptest.NewServer(ws2.FilesSiteHandler())
 	defer site2.Close()
 	adm2 := httptest.NewServer(ws2.Handler())
 	defer adm2.Close()
@@ -616,15 +626,16 @@ func TestFilesSessionsSurviveARestartAndStaySeparate(t *testing.T) {
 func TestFilesSessionsOverTheClusterChannel(t *testing.T) {
 	a, b := twoNodeCluster(t)
 	mk := func(n *tnode) *siteEnv {
-		sup := NewSupervisor(context.Background(), newDaemonConfig())
+		sup := core.NewSupervisor(context.Background(), core.NewDaemonConfig())
 		st := NewStatusServer("", sup)
 		st.mg = n.mg
-		ws := NewWebServer(n.mg, st, &filesAuth{})
-		pol := defaultWeb()
+		ws := web.NewWebServer(n.mg, st, &filesAuth{})
+		mcp.NewMCPListeners(ws)
+		pol := core.DefaultWeb()
 		pol.FilesGroup = "users"
-		ws.policy.Store(&pol)
+		ws.Policy.Store(&pol)
 		e := &siteEnv{t: t, ws: ws}
-		e.site = httptest.NewServer(ws.filesSiteHandler())
+		e.site = httptest.NewServer(ws.FilesSiteHandler())
 		t.Cleanup(e.site.Close)
 		return e
 	}
@@ -633,16 +644,16 @@ func TestFilesSessionsOverTheClusterChannel(t *testing.T) {
 	if ca.login("pat", "pw") != 200 {
 		t.Fatal("login on A")
 	}
-	key := sessKey(strings.TrimPrefix(ca.cookie, filesCookie+"="))
+	key := web.SessKey(strings.TrimPrefix(ca.cookie, web.FilesCookie+"="))
 	waitUntil(t, func() bool { return eb.has(key) }, "the session reached B over the cluster channel")
 	cb := &siteClient{e: eb, cookie: ca.cookie, csrf: ca.csrf}
 	if code, _, _ := cb.req(eb.site.URL, "GET", "/api/session", nil); code != 200 {
 		t.Fatalf("the session on B: %d", code)
 	}
 	// B forgets it; it fetches it from A over the channel
-	eb.ws.mu.Lock()
-	delete(eb.ws.sessions, key)
-	eb.ws.mu.Unlock()
+	eb.ws.Mu.Lock()
+	delete(eb.ws.Sessions, key)
+	eb.ws.Mu.Unlock()
 	if code, _, _ := cb.req(eb.site.URL, "GET", "/api/session", nil); code != 200 {
 		t.Fatalf("B did not fetch the session from A: %d", code)
 	}
@@ -651,7 +662,7 @@ func TestFilesSessionsOverTheClusterChannel(t *testing.T) {
 		t.Fatal("logout on B")
 	}
 	waitUntil(t, func() bool { return !ea.has(key) }, "the logout reached A over the cluster channel")
-	if r := ea.ws.sessionFromPeer(sessMsg{Op: "get", Key: key}).Rec; r != nil {
+	if r := ea.ws.SessionFromPeer(web.SessMsg{Op: "get", Key: key}).Rec; r != nil {
 		t.Fatal("A still hands out the session")
 	}
 }
@@ -681,10 +692,10 @@ func TestFilesSiteLinkSignInAndOffMessage(t *testing.T) {
 // With no group set for the files site, the people who may sign in to the management GUI may sign in to it: the site is always on.
 func TestFilesSiteFallsBackToTheLoginGroups(t *testing.T) {
 	e := newSiteEnv(t, true)
-	pol := *e.ws.policy.Load()
+	pol := *e.ws.Policy.Load()
 	pol.FilesGroup, pol.FilesReadGroup = "", ""
 	pol.Group, pol.ReadGroup = "filedir,filedir-users", ""
-	e.ws.policy.Store(&pol)
+	e.ws.Policy.Store(&pol)
 	c := &siteClient{e: e}
 	if code := c.login("alice", "pw"); code != 200 {
 		t.Fatalf("a login-group member on the files site: %d", code)
@@ -723,8 +734,8 @@ func TestFilesPublicLink(t *testing.T) {
 	if code, _, _ := anon.req(e.site.URL, "GET", "/api/files/download?folder=docs&path=a.txt", nil); code != http.StatusUnauthorized {
 		t.Fatalf("a link opened the rest: %d", code)
 	}
-	key := e.ws.pubLinkKey()
-	old := "/dl/" + pubLinkSign(key, pubLink{Folder: "docs", Path: "a.txt", Exp: time.Now().Add(-time.Minute).Unix()})
+	key := e.ws.PubLinkKey()
+	old := "/dl/" + files.PubLinkSign(key, files.PubLink{Folder: "docs", Path: "a.txt", Exp: time.Now().Add(-time.Minute).Unix()})
 	if code, _, _ := anon.req(e.site.URL, "GET", old, nil); code != 404 {
 		t.Fatalf("an expired link worked: %d", code)
 	}
@@ -786,9 +797,9 @@ func TestFilesFetchFromURL(t *testing.T) {
 	if code, body := fetch(in(up.URL + "/pub/report.txt")); code < 400 || !strings.Contains(body, "may fetch") {
 		t.Fatalf("loopback was fetched: %d %s", code, body)
 	}
-	old := fdFetchBlocked
-	fdFetchBlocked = func(netip.Addr) bool { return false }
-	defer func() { fdFetchBlocked = old }()
+	old := files.FdFetchBlocked
+	files.FdFetchBlocked = func(netip.Addr) bool { return false }
+	defer func() { files.FdFetchBlocked = old }()
 	for u, want := range map[string]string{"/pub/report.txt": "sub/report.txt", "/named": "sub/given.bin", "/jump": "sub/report.txt"} {
 		if code, body := fetch(in(up.URL + u)); code != 200 || !strings.Contains(body, want) {
 			t.Fatalf("fetch %s: %d %s", u, code, body)
@@ -819,10 +830,10 @@ func TestFilesFetchFromURL(t *testing.T) {
 func TestFilesSiteLDAPSignIn(t *testing.T) {
 	e := newSiteEnv(t, true)
 	f := newFakeLDAP(t, false)
-	defer f.stop()
-	pol := *e.ws.policy.Load()
+	defer f.Stop()
+	pol := *e.ws.Policy.Load()
 	pol.LDAPConfig = f.config()
-	e.ws.policy.Store(&pol)
+	e.ws.Policy.Store(&pol)
 	c := &siteClient{e: e}
 	if code := c.login("alice", "alicepw"); code != 200 {
 		t.Fatalf("a directory user on the files site: %d", code)
@@ -849,15 +860,15 @@ func TestFilesSiteLDAPSignIn(t *testing.T) {
 func TestFilesSiteSSOSignIn(t *testing.T) {
 	e := newSiteEnv(t, true)
 	idp := newFakeIdP(t)
-	ssoInsecure, ssoGoogleIssuer = true, idp.srv.URL
-	defer func() { ssoInsecure, ssoGoogleIssuer = false, "https://accounts.google.com" }()
-	pol := *e.ws.policy.Load()
+	core.SsoInsecure, core.SsoGoogleIssuer = true, idp.srv.URL
+	defer func() { core.SsoInsecure, core.SsoGoogleIssuer = false, "https://accounts.google.com" }()
+	pol := *e.ws.Policy.Load()
 	pol.GoogleClientID, pol.GoogleClientSecret = "gid", idp.secret
 	pol.Users = []string{"alice@example.com rw", "bob@example.com"}
 	if err := pol.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	e.ws.policy.Store(&pol)
+	e.ws.Policy.Store(&pol)
 	c := &siteClient{e: e}
 	code, b, _ := c.req(e.site.URL, "GET", "/api/login/state", nil)
 	if code != 200 || !strings.Contains(string(b), `"google"`) {
@@ -865,7 +876,7 @@ func TestFilesSiteSSOSignIn(t *testing.T) {
 	}
 	site := &webEnv{t: t, ts: e.site, ws: e.ws, client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	back, ck := idp.signIn(site, "google", nil)
-	if back.StatusCode != 302 || ck == "" || !strings.HasPrefix(ck, filesCookie+"=") {
+	if back.StatusCode != 302 || ck == "" || !strings.HasPrefix(ck, web.FilesCookie+"=") {
 		t.Fatalf("sign-in: %d %q", back.StatusCode, ck)
 	}
 	if !strings.HasPrefix(idp.redirect, "https://"+strings.TrimPrefix(e.site.URL, "http://")+"/") {
@@ -889,14 +900,14 @@ func TestFilesSiteSSOSignIn(t *testing.T) {
 func TestDirectoryUsesTheCommonGroups(t *testing.T) {
 	e := newSiteEnv(t, true)
 	f := newFakeLDAP(t, false)
-	defer f.stop()
-	pol := *e.ws.policy.Load()
+	defer f.Stop()
+	pol := *e.ws.Policy.Load()
 	pol.LDAPConfig = f.config()
 	pol.LDAPRWGroup, pol.LDAPROGroup = "", "" // no groups of the directory's own
 	pol.Group, pol.ReadGroup = "filedir,nosuchgroup,dns-admins", "dns-readers"
 	pol.FilesGroup, pol.FilesReadGroup = "users", "viewers"
-	e.ws.policy.Store(&pol)
-	if !pol.ldapFor(siteAdmin).enabled() {
+	e.ws.Policy.Store(&pol)
+	if !pol.LdapFor(web.SiteAdmin).Enabled() {
 		t.Fatal("the directory is off though the groups are set")
 	}
 	site := &siteClient{e: e}
@@ -931,9 +942,9 @@ func TestFilesFetchProgressAndCancel(t *testing.T) {
 		}
 	}))
 	defer up.Close()
-	old := fdFetchBlocked
-	fdFetchBlocked = func(netip.Addr) bool { return false }
-	defer func() { fdFetchBlocked = old }()
+	old := files.FdFetchBlocked
+	files.FdFetchBlocked = func(netip.Addr) bool { return false }
+	defer func() { files.FdFetchBlocked = old }()
 	pat := &siteClient{e: e}
 	if pat.login("pat", "pw") != 200 {
 		t.Fatal("login")
@@ -1048,11 +1059,11 @@ func TestFilesCopyMoveDuplicate(t *testing.T) {
 	}
 	// between synced folders
 	other := t.TempDir()
-	s := fdSvc
-	s.cfgFn = func() FilesConfig {
-		return FilesConfig{Folders: []FolderCfg{{ID: "docs", Path: e.root}, {ID: "more", Path: other}}}
+	s := files.FdSvc
+	s.CfgFn = func() core.FilesConfig {
+		return core.FilesConfig{Folders: []core.FolderCfg{{ID: "docs", Path: e.root}, {ID: "more", Path: other}}}
 	}
-	s.reconcile()
+	s.Reconcile()
 	if code, b := cp(map[string]any{"folder": "docs", "path": "dest/a.txt", "tofolder": "more", "to": "a.txt", "move": true}); code != 200 {
 		t.Fatalf("across folders: %d %s", code, b)
 	}
@@ -1074,11 +1085,11 @@ func TestFilesCopyMoveDuplicate(t *testing.T) {
 
 func TestFilesEmptyTrash(t *testing.T) {
 	e := newSiteEnv(t, true)
-	f := fdSvc.get("docs")
-	if err := f.f.Delete("a.txt"); err != nil { // to the trash
+	f := files.FdSvc.Get("docs")
+	if err := f.F.Delete("a.txt"); err != nil { // to the trash
 		t.Fatal(err)
 	}
-	f.f.WriteFile("sub/b.txt", strings.NewReader("replaced")) // the old one goes to the trash too
+	f.F.WriteFile("sub/b.txt", strings.NewReader("replaced")) // the old one goes to the trash too
 	call := func(h http.HandlerFunc, method, target, body string) map[string]any {
 		rw := httptest.NewRecorder()
 		h(rw, httptest.NewRequest(method, target, strings.NewReader(body)))
@@ -1086,22 +1097,22 @@ func TestFilesEmptyTrash(t *testing.T) {
 		json.Unmarshal(rw.Body.Bytes(), &out)
 		return out.Data
 	}
-	s := &session{user: "root"}
-	size := call(func(rw http.ResponseWriter, r *http.Request) { e.ws.handleFilesTrash(rw, r, s) }, "GET", "/api/files/trash?folder=docs", "")
+	s := &core.Session{User: "root"}
+	size := call(func(rw http.ResponseWriter, r *http.Request) { e.ws.HandleFilesTrash(rw, r, s) }, "GET", "/api/files/trash?folder=docs", "")
 	if size["files"] != float64(2) || size["bytes"] != float64(9) { // alpha (5) + beta (4)
 		t.Fatalf("size: %v", size)
 	}
-	got := call(func(rw http.ResponseWriter, r *http.Request) { e.ws.handleFilesTrashEmpty(rw, r, s) }, "POST", "/api/files/trash/empty", `{"folder":"docs"}`)
+	got := call(func(rw http.ResponseWriter, r *http.Request) { e.ws.HandleFilesTrashEmpty(rw, r, s) }, "POST", "/api/files/trash/empty", `{"folder":"docs"}`)
 	if got["files"] != float64(2) || got["bytes"] != float64(9) {
 		t.Fatalf("emptied: %v", got)
 	}
-	if b, n := f.f.TrashSize(); b != 0 || n != 0 {
+	if b, n := f.F.TrashSize(); b != 0 || n != 0 {
 		t.Fatalf("still there: %d %d", b, n)
 	}
 	if b, err := os.ReadFile(filepath.Join(e.root, "sub", "b.txt")); err != nil || string(b) != "replaced" {
 		t.Fatalf("the live file was touched: %q %v", b, err)
 	}
-	if again := call(func(rw http.ResponseWriter, r *http.Request) { e.ws.handleFilesTrashEmpty(rw, r, s) }, "POST", "/api/files/trash/empty", `{"folder":"docs"}`); again["files"] != float64(0) {
+	if again := call(func(rw http.ResponseWriter, r *http.Request) { e.ws.HandleFilesTrashEmpty(rw, r, s) }, "POST", "/api/files/trash/empty", `{"folder":"docs"}`); again["files"] != float64(0) {
 		t.Fatalf("empty again: %v", again)
 	}
 }
@@ -1111,15 +1122,15 @@ func TestFilesEmptyTrash(t *testing.T) {
 func TestFilesSessionKeepsHowThePersonSignedIn(t *testing.T) {
 	a, _, _, _ := twoSites(t)
 	now := time.Now().Unix()
-	k1, k2 := sessKey("one"), sessKey("two")
-	a.ws.sessionFromPeer(sessMsg{Op: "put", Rec: &sessionRec{Key: k1, User: "lee", CSRF: "c", Created: now, Last: now, Site: siteFiles, LDAP: true}})
-	a.ws.sessionFromPeer(sessMsg{Op: "put", Rec: &sessionRec{Key: k2, User: "kim", CSRF: "c", Created: now, Last: now, Site: siteFiles, SSO: true, SSOProv: "corp"}})
-	a.ws.mu.Lock()
-	defer a.ws.mu.Unlock()
-	if s := a.ws.sessions[k1]; s == nil || !s.ldap {
+	k1, k2 := web.SessKey("one"), web.SessKey("two")
+	a.ws.SessionFromPeer(web.SessMsg{Op: "put", Rec: &web.SessionRec{Key: k1, User: "lee", CSRF: "c", Created: now, Last: now, Site: core.SiteFiles, LDAP: true}})
+	a.ws.SessionFromPeer(web.SessMsg{Op: "put", Rec: &web.SessionRec{Key: k2, User: "kim", CSRF: "c", Created: now, Last: now, Site: core.SiteFiles, SSO: true, SSOProv: "corp"}})
+	a.ws.Mu.Lock()
+	defer a.ws.Mu.Unlock()
+	if s := a.ws.Sessions[k1]; s == nil || !s.Ldap {
 		t.Fatal("the directory session lost its ldap mark")
 	}
-	if s := a.ws.sessions[k2]; s == nil || !s.sso || s.ssoProv != "corp" {
+	if s := a.ws.Sessions[k2]; s == nil || !s.Sso || s.SsoProv != "corp" {
 		t.Fatal("the single sign-on session lost its mark")
 	}
 }
@@ -1343,30 +1354,5 @@ func TestFilesUploadResumesWhereItEnded(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(e.root, "short.bin")); err == nil {
 		t.Fatal("a part of a file was put in place")
-	}
-}
-
-// The Files page is served by two sites, the management GUI and the files site, each with its own route table.  Every file call of the
-// files site must be in the management GUI's table too, or the same page gets a 404 there (the zip download once did).
-func TestBothSitesServeTheSameFileCalls(t *testing.T) {
-	routes := func(file string) map[string]bool {
-		b, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		out := map[string]bool{}
-		for _, m := range regexp.MustCompile(`"(GET|POST|PUT|DELETE) (/api/files/[a-z/]*)"`).FindAllStringSubmatch(string(b), -1) {
-			out[m[1]+" "+m[2]] = true
-		}
-		return out
-	}
-	admin, files := routes("web.go"), routes("webfiles.go")
-	if len(files) < 10 || len(admin) < 10 {
-		t.Fatalf("found %d and %d routes: the pattern no longer matches how they are written", len(files), len(admin))
-	}
-	for r := range files {
-		if !admin[r] {
-			t.Errorf("%s is served by the files site but not by the management GUI", r)
-		}
 	}
 }

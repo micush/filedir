@@ -9,17 +9,20 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"filedir/internal/core"
+	"filedir/internal/files"
 )
 
 func mcpFilesEnv(t *testing.T, acl string) (*webEnv, func(string, string) (string, bool), string) {
 	e, post := mcpEnv(t, acl)
 	root := t.TempDir()
-	s := newFdService(nil, e.mg)
-	s.cfgFn = func() FilesConfig { return FilesConfig{Folders: []FolderCfg{{ID: "docs", Path: root}}} }
-	old := fdSvc
-	fdSvc = s
-	t.Cleanup(func() { fdSvc = old; s.Stop() })
-	s.reconcile()
+	s := files.NewFdService(nil, e.mg.cl, e.mg.stateDir)
+	s.CfgFn = func() core.FilesConfig { return core.FilesConfig{Folders: []core.FolderCfg{{ID: "docs", Path: root}}} }
+	old := files.FdSvc
+	files.FdSvc = s
+	t.Cleanup(func() { files.FdSvc = old; s.Stop() })
+	s.Reconcile()
 	call := func(name, args string) (string, bool) {
 		_, m := post(mcpCall(name, args))
 		if m["error"] != nil {
@@ -161,15 +164,15 @@ func TestMCPFilesReadOnlyCanRead(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "sub", "a.txt"), []byte("hello\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	fdSvc.reconcile()
-	fdSvc.mu.Lock()
-	fs := make([]*fdFolder, 0, len(fdSvc.folders))
-	for _, f := range fdSvc.folders {
+	files.FdSvc.Reconcile()
+	files.FdSvc.Mu.Lock()
+	fs := make([]*files.FdFolder, 0, len(files.FdSvc.Folders))
+	for _, f := range files.FdSvc.Folders {
 		fs = append(fs, f)
 	}
-	fdSvc.mu.Unlock()
+	files.FdSvc.Mu.Unlock()
 	for _, f := range fs {
-		f.rescan()
+		f.Rescan()
 	}
 	for i := 0; ; i++ { // the rescan runs in the background
 		if txt, _ := call("files_list", `{"folder":"docs","path":"sub"}`); strings.Contains(txt, "a.txt") || i == 100 {

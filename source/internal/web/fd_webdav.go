@@ -1,0 +1,328 @@
+package web
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+
+	"filedir/filesync"
+	"filedir/internal/core"
+	"filedir/internal/files"
+)
+
+// davAuth asks for and checks the Basic sign-in.  When it returns false the answer has been sent.
+func (w *WebServer) davAuth(rw http.ResponseWriter, r *http.Request) (user string, ro, ok bool) {
+	ask := func() {
+		rw.Header().Set("WWW-Authenticate", `Basic realm="FileDirector", charset="UTF-8"`)
+		http.Error(rw, "sign in", http.StatusUnauthorized)
+	}
+	user, pass, has := r.BasicAuth()
+	if !has {
+		ask()
+		return "", false, false
+	}
+	if cr, good, _ := w.dav.Get(user, pass); good {
+		return user, cr.Ro, true
+	}
+	ip := core.ClientIP(r)
+	keys := LoginKeys(ip, user)
+	select {
+	case w.LoginQ <- struct{}{}:
+		defer func() { <-w.LoginQ }()
+	default:
+		rw.Header().Set("Retry-After", "2")
+		http.Error(rw, "too many sign-ins at once", http.StatusServiceUnavailable)
+		return "", false, false
+	}
+	if wait, ok := w.Reserve(keys...); !ok {
+		w.logLockedOut(ip, user, wait)
+		rw.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		http.Error(rw, "too many failed sign-ins; wait", http.StatusTooManyRequests)
+		return "", false, false
+	}
+	readOnly, _, reason := w.verifyCreds(core.SiteFiles, user, pass, w.Policy.Load())
+	if reason != "" {
+		lockedFor := w.Release(true, keys...)
+		core.Warnf("web: WebDAV sign-in failed for %q from %s: %s", user, ip, reason)
+		time.Sleep(FailDelay)
+		if lockedFor > 0 {
+			core.Warnf("web: locking out %q from %s for %s after repeated failed logins", user, ip, lockedFor.Round(time.Second))
+			rw.Header().Set("Retry-After", strconv.Itoa(int(lockedFor.Seconds())+1))
+			http.Error(rw, "too many failed sign-ins; wait", http.StatusTooManyRequests)
+			return "", false, false
+		}
+		ask()
+		return "", false, false
+	}
+	w.Release(false, keys...)
+	w.clearFailures(keys...)
+	if _, _, recent := w.dav.Get(user, pass); !recent {
+		core.Infof("web: login: %q signed in to WebDAV from %s (%s)", user, ip, AccessWord(readOnly))
+	}
+	w.dav.Put(user, pass, readOnly)
+	return user, readOnly, true
+}
+
+func (w *WebServer) handleDAV(rw http.ResponseWriter, r *http.Request) {
+	user, ro, ok := w.davAuth(rw, r)
+	if !ok {
+		return
+	}
+	h := rw.Header()
+	h.Set("DAV", "1, 2")
+	h.Set("MS-Author-Via", "DAV")
+	switch r.Method {
+	case http.MethodOptions:
+		h.Set("Allow", files.DavAllow)
+		rw.WriteHeader(http.StatusOK)
+		return
+	case http.MethodGet, http.MethodHead, "PROPFIND":
+	case "PUT", "DELETE", "MKCOL", "MOVE", "COPY", "PROPPATCH", "LOCK", "UNLOCK":
+		if !sameOrigin(r) {
+			http.Error(rw, "cross-origin request refused", http.StatusForbidden)
+			return
+		}
+		if ro {
+			http.Error(rw, readOnlyMsg, http.StatusForbidden)
+			return
+		}
+	default:
+		h.Set("Allow", files.DavAllow)
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	t, found := files.DavResolve(r.URL.Path)
+	segs := files.DavSegs(r.URL.Path)
+	if !found {
+		http.Error(rw, "not found", http.StatusNotFound)
+		return
+	}
+	aud := &core.Session{User: user}
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		w.davGet(rw, r, t, segs)
+	case "PROPFIND":
+		w.davPropfind(rw, r, t, segs)
+	case "PROPPATCH":
+		it, err := files.DavStat(t, segs)
+		if err != nil {
+			files.DavFail(rw, err)
+			return
+		}
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		var b strings.Builder
+		b.WriteString("<D:response><D:href>" + files.DavXML(it.Href) + "</D:href><D:propstat><D:prop>")
+		for _, n := range files.DavParseProps(body).Props { // the times and flags a client sets are not kept: they are the file's own
+			b.WriteString("<" + files.DavXML(n.Local) + ` xmlns="` + files.DavXML(n.Space) + `"/>`)
+		}
+		b.WriteString("</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>")
+		files.DavMulti(rw, b.String())
+	case "LOCK":
+		io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
+		var tok [16]byte
+		rand.Read(tok[:])
+		u := "opaquelocktoken:" + hex.EncodeToString(tok[:])
+		h.Set("Lock-Token", "<"+u+">")
+		h.Set("Content-Type", `application/xml; charset="utf-8"`)
+		io.WriteString(rw, `<?xml version="1.0" encoding="utf-8"?><D:prop xmlns:D="DAV:"><D:lockdiscovery><D:activelock><D:locktype><D:write/></D:locktype>`+
+			`<D:lockscope><D:exclusive/></D:lockscope><D:depth>infinity</D:depth><D:timeout>Second-600</D:timeout>`+
+			`<D:locktoken><D:href>`+u+`</D:href></D:locktoken><D:lockroot><D:href>`+files.DavXML(r.URL.Path)+`</D:href></D:lockroot></D:activelock></D:lockdiscovery></D:prop>`)
+	case "UNLOCK":
+		rw.WriteHeader(http.StatusNoContent)
+	case "PUT":
+		w.davPut(rw, r, t, aud)
+	case "DELETE":
+		if t.F == nil || t.Top() {
+			http.Error(rw, "a folder is removed under Synced Folders", http.StatusForbidden)
+			return
+		}
+		if err := t.F.F.Delete(t.Rel); err != nil {
+			files.DavFail(rw, err)
+			return
+		}
+		t.F.Rescan()
+		files.FdAudit(aud, "webdav: %s: deleted %s (kept in the trash)", t.Id, t.Rel)
+		rw.WriteHeader(http.StatusNoContent)
+	case "MKCOL":
+		if n, _ := io.Copy(io.Discard, io.LimitReader(r.Body, 1)); n > 0 {
+			http.Error(rw, "a folder has no body", http.StatusUnsupportedMediaType)
+			return
+		}
+		if t.F == nil || t.Top() {
+			http.Error(rw, "that already exists", http.StatusMethodNotAllowed)
+			return
+		}
+		if _, err := t.F.F.Stat(t.Rel); err == nil {
+			http.Error(rw, "that already exists", http.StatusMethodNotAllowed)
+			return
+		}
+		if !files.DavParentThere(t) {
+			http.Error(rw, "the folder above is not there", http.StatusConflict)
+			return
+		}
+		if err := t.F.F.Mkdir(t.Rel); err != nil {
+			files.DavFail(rw, err)
+			return
+		}
+		t.F.Rescan()
+		files.FdAudit(aud, "webdav: %s: made folder %s", t.Id, t.Rel)
+		rw.WriteHeader(http.StatusCreated)
+	case "MOVE", "COPY":
+		w.davMoveCopy(rw, r, t, aud)
+	}
+}
+
+func (w *WebServer) davGet(rw http.ResponseWriter, r *http.Request, t files.DavTarget, segs []string) {
+	if t.F == nil || t.Top() {
+		http.Redirect(rw, r, "/", http.StatusSeeOther) // a browser pointed here is sent to the Files page
+		return
+	}
+	fh, st, err := t.F.F.OpenRead(t.Rel)
+	if errors.Is(err, filesync.ErrIsDir) {
+		http.Redirect(rw, r, "/", http.StatusSeeOther)
+		return
+	}
+	if err != nil {
+		files.DavFail(rw, err)
+		return
+	}
+	defer fh.Close()
+	files.FdNoDeadlines(rw)
+	rw = files.FdDownloadTo(rw, r)
+	it := files.DavItemOf("", path.Base(t.Rel), st)
+	rw.Header().Set("Content-Type", files.DavType(it.Name))
+	rw.Header().Set("ETag", files.DavEtag(it))
+	http.ServeContent(rw, r, "", st.ModTime(), fh)
+}
+
+func (w *WebServer) davPropfind(rw http.ResponseWriter, r *http.Request, t files.DavTarget, segs []string) {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	rq := files.DavParseProps(body)
+	depth := r.Header.Get("Depth")
+	if depth == "infinity" {
+		rw.Header().Set("Content-Type", `application/xml; charset="utf-8"`)
+		rw.WriteHeader(http.StatusForbidden)
+		io.WriteString(rw, `<?xml version="1.0" encoding="utf-8"?><D:error xmlns:D="DAV:"><D:propfind-finite-depth/></D:error>`)
+		return
+	}
+	it, err := files.DavStat(t, segs)
+	if err != nil {
+		files.DavFail(rw, err)
+		return
+	}
+	var b strings.Builder
+	files.DavWriteItem(&b, it, rq)
+	if it.Dir && depth != "0" {
+		kids, err := files.DavChildren(t, segs)
+		if err != nil {
+			files.DavFail(rw, err)
+			return
+		}
+		for _, k := range kids {
+			files.DavWriteItem(&b, k, rq)
+		}
+	}
+	files.DavMulti(rw, b.String())
+}
+
+func (w *WebServer) davPut(rw http.ResponseWriter, r *http.Request, t files.DavTarget, aud *core.Session) {
+	if t.F == nil || t.Top() {
+		http.Error(rw, "that is a folder", http.StatusMethodNotAllowed)
+		return
+	}
+	existed := false
+	if st, err := t.F.F.Stat(t.Rel); err == nil {
+		if st.IsDir() {
+			http.Error(rw, "that is a folder", http.StatusMethodNotAllowed)
+			return
+		}
+		existed = true
+	}
+	if !files.DavParentThere(t) {
+		http.Error(rw, "the folder above is not there", http.StatusConflict)
+		return
+	}
+	files.FdNoDeadlines(rw)
+	n, err := t.F.F.WriteFile(t.Rel, files.FdUploadFrom(r))
+	if err != nil {
+		files.DavFail(rw, err)
+		return
+	}
+	t.F.Rescan()
+	files.FdAudit(aud, "webdav: %s: wrote %s (%d bytes)", t.Id, t.Rel, n)
+	if existed {
+		rw.WriteHeader(http.StatusNoContent)
+	} else {
+		rw.WriteHeader(http.StatusCreated)
+	}
+}
+
+func (w *WebServer) davMoveCopy(rw http.ResponseWriter, r *http.Request, src files.DavTarget, aud *core.Session) {
+	move := r.Method == "MOVE"
+	if src.F == nil || src.Top() {
+		http.Error(rw, "a folder under Synced Folders cannot be moved or copied here", http.StatusForbidden)
+		return
+	}
+	du, err := url.Parse(r.Header.Get("Destination"))
+	if err != nil || du.Path == "" || (du.Host != "" && du.Host != r.Host) || !strings.HasPrefix(du.Path, files.DavPrefix+"/") {
+		http.Error(rw, "the destination is not here", http.StatusBadGateway)
+		return
+	}
+	dst, found := files.DavResolve(du.Path)
+	if !found || dst.F == nil || dst.Top() {
+		http.Error(rw, "that destination is not allowed", http.StatusForbidden)
+		return
+	}
+	if _, err := src.F.F.Stat(src.Rel); err != nil {
+		files.DavFail(rw, err)
+		return
+	}
+	if src.Id == dst.Id && (src.Rel == dst.Rel || strings.HasPrefix(dst.Rel, src.Rel+"/")) {
+		http.Error(rw, "that cannot be put into itself", http.StatusForbidden)
+		return
+	}
+	if !files.DavParentThere(dst) {
+		http.Error(rw, "the folder above the destination is not there", http.StatusConflict)
+		return
+	}
+	existed := false
+	if _, err := dst.F.F.Stat(dst.Rel); err == nil {
+		existed = true
+		if strings.EqualFold(r.Header.Get("Overwrite"), "F") {
+			http.Error(rw, "the destination is there", http.StatusPreconditionFailed)
+			return
+		}
+		if err := dst.F.F.Delete(dst.Rel); err != nil { // to the trash, like any other delete
+			files.DavFail(rw, err)
+			return
+		}
+	}
+	switch {
+	case move && src.Id == dst.Id:
+		err = src.F.F.Rename(src.Rel, dst.Rel)
+	default:
+		err = files.DavCopyTree(src, dst, r.Header.Get("Depth") == "0")
+		if err == nil && move {
+			err = src.F.F.Delete(src.Rel)
+		}
+	}
+	if err != nil {
+		files.DavFail(rw, err)
+		return
+	}
+	src.F.Rescan()
+	dst.F.Rescan()
+	files.FdAudit(aud, "webdav: %s: %s %s/%s to %s/%s", dst.Id, map[bool]string{true: "moved", false: "copied"}[move], src.Id, src.Rel, dst.Id, dst.Rel)
+	if existed {
+		rw.WriteHeader(http.StatusNoContent)
+	} else {
+		rw.WriteHeader(http.StatusCreated)
+	}
+}

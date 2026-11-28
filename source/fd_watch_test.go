@@ -20,17 +20,17 @@ func eventually(d time.Duration, cond func() bool) bool {
 }
 
 func (n *fdTestNode) listed(path string) bool {
-	f := n.svc.get("docs")
-	if f == nil || f.f == nil {
+	f := n.svc.Get("docs")
+	if f == nil || f.F == nil {
 		return false
 	}
-	e, ok := f.f.Entry(path)
+	e, ok := f.F.Entry(path)
 	return ok && !e.Deleted
 }
 
 func (n *fdTestNode) gone(path string) bool {
-	f := n.svc.get("docs")
-	e, ok := f.f.Entry(path)
+	f := n.svc.Get("docs")
+	e, ok := f.F.Entry(path)
 	return ok && e.Deleted
 }
 
@@ -38,7 +38,7 @@ func (n *fdTestNode) gone(path string) bool {
 // 30 s timer, which these tests never start.
 func TestWatchFindsChangesAtOnce(t *testing.T) {
 	n := newFdTestNode(t, "A")
-	if n.svc.get("docs").watch == nil {
+	if n.svc.Get("docs").Watch == nil {
 		t.Skip("inotify is not available here")
 	}
 	n.write(t, "new.txt", []byte("hello"))
@@ -78,19 +78,19 @@ func TestWatchFindsChangesAtOnce(t *testing.T) {
 // Writes inside the metadata folder (the daemon's own temporary files) and ignored names start no scan.
 func TestWatchLeavesOwnFilesAlone(t *testing.T) {
 	n := newFdTestNode(t, "A")
-	f := n.svc.get("docs")
-	if f.watch == nil {
+	f := n.svc.Get("docs")
+	if f.Watch == nil {
 		t.Skip("inotify is not available here")
 	}
-	eventually(2*time.Second, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return !f.scanned.IsZero() })
-	f.mu.Lock()
-	before := f.scanned
-	f.mu.Unlock()
+	eventually(2*time.Second, func() bool { f.Mu.Lock(); defer f.Mu.Unlock(); return !f.Scanned.IsZero() })
+	f.Mu.Lock()
+	before := f.Scanned
+	f.Mu.Unlock()
 	os.WriteFile(filepath.Join(n.root, ".filedir", "tmp-probe"), []byte("x"), 0o644)
 	time.Sleep(1200 * time.Millisecond)
-	f.mu.Lock()
-	after := f.scanned
-	f.mu.Unlock()
+	f.Mu.Lock()
+	after := f.Scanned
+	f.Mu.Unlock()
 	if !after.Equal(before) {
 		t.Fatal("a write in the metadata folder started a scan")
 	}
@@ -102,7 +102,7 @@ func TestChangeIsToldToThePeers(t *testing.T) {
 	b.join(a.tnode)
 	a.sync()
 	b.sync()
-	if a.svc.get("docs").watch == nil {
+	if a.svc.Get("docs").Watch == nil {
 		t.Skip("inotify is not available here")
 	}
 	a.write(t, "told.txt", []byte("news"))

@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"crypto/sha256"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,25 +11,27 @@ import (
 	"time"
 
 	"filedir/filesync"
+	"filedir/internal/core"
+	"filedir/internal/files"
 )
 
 // A folder whose index is from before the block hash was BLAKE3 is converted by the service, shows that it is, and is opened when done.
 func TestAFolderWithAnOldIndexIsConvertedAndThenOpened(t *testing.T) {
 	e := newWebEnv(t)
 	dir := t.TempDir()
-	mk := func() *fdService {
-		s := newFdService(nil, e.mg)
-		s.cfgFn = func() FilesConfig { return FilesConfig{Folders: []FolderCfg{{ID: "docs", Path: dir}}} }
+	mk := func() *files.FdService {
+		s := files.NewFdService(nil, e.mg.cl, e.mg.stateDir)
+		s.CfgFn = func() core.FilesConfig { return core.FilesConfig{Folders: []core.FolderCfg{{ID: "docs", Path: dir}}} }
 		return s
 	}
 	s := mk()
-	s.reconcile()
+	s.Reconcile()
 	data := make([]byte, 700<<10)
 	for i := range data {
 		data[i] = byte(i * 13)
 	}
 	os.WriteFile(filepath.Join(dir, "a.bin"), data, 0o644)
-	s.scanAll()
+	s.ScanAll()
 	if _, _, ok := s.List("docs", "", 10); !ok {
 		t.Fatal("the folder did not open")
 	}
@@ -41,7 +41,7 @@ func TestAFolderWithAnOldIndexIsConvertedAndThenOpened(t *testing.T) {
 	if state == "" {
 		state = "/var/lib/filedir"
 	}
-	p := filepath.Join(state, "files", fdDBName("docs"), "index.jsonl")
+	p := filepath.Join(state, "files", files.FdDBName("docs"), "index.jsonl")
 	in, err := os.Open(p)
 	if err != nil {
 		t.Fatal(err)
@@ -82,45 +82,25 @@ func TestAFolderWithAnOldIndexIsConvertedAndThenOpened(t *testing.T) {
 
 	s2 := mk()
 	t.Cleanup(s2.Stop)
-	s2.reconcile()
+	s2.Reconcile()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		if f := s2.get("docs"); f != nil && f.f != nil {
+		if f := s2.Get("docs"); f != nil && f.F != nil {
 			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("the folder was not opened after the conversion")
 		}
 		time.Sleep(20 * time.Millisecond)
-		s2.reconcile()
+		s2.Reconcile()
 	}
-	s2.scanAll()
-	es := s2.get("docs").f.Entries()
+	s2.ScanAll()
+	es := s2.Get("docs").F.Entries()
 	if len(es) != 1 || es[0].Name != "a.bin" || len(es[0].Blocks) == 0 {
 		t.Fatalf("entries after the conversion: %+v", es)
 	}
 	if es[0].Blocks[0].Hash != func() filesync.Hash { _, b, _ := hashOf(data[:es[0].Blocks[0].Size]); return b }() {
 		t.Fatal("the first block does not have the current hash")
-	}
-}
-
-// A node that asks for the index without saying which block hash it uses (version 80 or older) is told to update; one that says is served.
-func TestIndexRequestsFromOldNodesAreRefusedWithAReason(t *testing.T) {
-	s := newFdService(nil, nil)
-	c := &Cluster{files: s}
-	for _, tc := range []struct {
-		body string
-		code int
-		msg  string
-	}{
-		{`{"folder":"x","after":0}`, http.StatusConflict, "blake3"},
-		{`{"folder":"x","after":0,"alg":"blake3"}`, http.StatusNotFound, "no such folder"},
-	} {
-		rw := httptest.NewRecorder()
-		c.handleFilesIndex(rw, httptest.NewRequest("POST", "/cluster/files/index", nil), ClusterPeer{}, []byte(tc.body))
-		if rw.Code != tc.code || !strings.Contains(rw.Body.String(), tc.msg) {
-			t.Errorf("%s: %d %s", tc.body, rw.Code, rw.Body.String())
-		}
 	}
 }
 
@@ -144,13 +124,13 @@ func hashOf(b []byte) (int, filesync.Hash, error) {
 
 // The speed test measures a node against another over the real channel, and the hash and disk of this one.
 func TestSpeedTestMeasuresThePeerTheHashAndTheDisk(t *testing.T) {
-	fdNoTell.Store(true)
-	t.Cleanup(func() { fdNoTell.Store(false) })
+	files.FdNoTell.Store(true)
+	t.Cleanup(func() { files.FdNoTell.Store(false) })
 	a, b := newFdTestNode(t, "A"), newFdTestNode(t, "B")
 	b.join(a.tnode)
 	a.sync()
 	b.sync()
-	res := b.svc.speedTest(t.Context(), 256, "")
+	res := b.svc.SpeedTest(t.Context(), 256, "")
 	if len(res.Peers) != 1 || res.Peers[0].Error != "" || res.Peers[0].Mbit <= 0 || res.Peers[0].FullErr != "" || res.Peers[0].Full <= 0 {
 		t.Fatalf("peers: %+v", res.Peers)
 	}
@@ -162,7 +142,7 @@ func TestSpeedTestMeasuresThePeerTheHashAndTheDisk(t *testing.T) {
 	}
 	t.Logf("256 MB from the peer at %.0f Mbit/s over the channel, %.0f Mbit/s with hash and disk; BLAKE3 %.0f MB/s, SHA-256 %.0f MB/s; disk %.0f MB/s", res.Peers[0].Mbit, res.Peers[0].Full, res.Hash.Blake3, res.Hash.SHA256, res.Disk.Write)
 	// asked to test from a node that is not there, it says so and moves nothing
-	if res := b.svc.speedTest(t.Context(), 16, "nobody"); len(res.Peers) != 1 || res.Peers[0].Error == "" || res.Peers[0].Mbit != 0 {
+	if res := b.svc.SpeedTest(t.Context(), 16, "nobody"); len(res.Peers) != 1 || res.Peers[0].Error == "" || res.Peers[0].Mbit != 0 {
 		t.Fatalf("from an unknown node: %+v", res.Peers)
 	}
 	if left, _ := filepath.Glob(filepath.Join(b.root, ".filedir", "tmp", "speedtest-*")); len(left) != 0 {

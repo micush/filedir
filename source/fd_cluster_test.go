@@ -7,22 +7,25 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"filedir/internal/core"
+	"filedir/internal/files"
 )
 
 type fdTestNode struct {
 	*tnode
-	svc  *fdService
+	svc  *files.FdService
 	root string
 }
 
 func newFdTestNode(t *testing.T, name string) *fdTestNode {
 	n := newTNode(t, name)
 	root := filepath.Join(n.dir, "data")
-	s := newFdService(nil, n.mg)
-	s.cfgFn = func() FilesConfig { return FilesConfig{Folders: []FolderCfg{{ID: "docs", Path: root}}} }
-	fdSvc = s
+	s := files.NewFdService(nil, n.mg.cl, n.mg.stateDir)
+	s.CfgFn = func() core.FilesConfig { return core.FilesConfig{Folders: []core.FolderCfg{{ID: "docs", Path: root}}} }
+	files.FdSvc = s
 	t.Cleanup(s.Stop)
-	s.reconcile()
+	s.Reconcile()
 	return &fdTestNode{n, s, root}
 }
 
@@ -41,8 +44,8 @@ func (n *fdTestNode) has(name string, want []byte) bool {
 }
 
 func TestFilesSpreadAcrossTheCluster(t *testing.T) {
-	fdNoTell.Store(true) // the count of who served what needs each node to ask when the test says so, not when told
-	t.Cleanup(func() { fdNoTell.Store(false) })
+	files.FdNoTell.Store(true) // the count of who served what needs each node to ask when the test says so, not when told
+	t.Cleanup(func() { files.FdNoTell.Store(false) })
 	a, b, c := newFdTestNode(t, "A"), newFdTestNode(t, "B"), newFdTestNode(t, "C")
 	b.join(a.tnode)
 	c.join(a.tnode)
@@ -52,26 +55,26 @@ func TestFilesSpreadAcrossTheCluster(t *testing.T) {
 	big := bytes.Repeat([]byte("0123456789abcdef"), 128<<10) // 2 MiB: 16 blocks
 	a.write(t, "dir/big.bin", big)
 	a.write(t, "small.txt", []byte("hello"))
-	a.svc.scanAll()
+	a.svc.ScanAll()
 
 	// B takes it from A
-	b.svc.syncAll()
+	b.svc.SyncAll()
 	if !b.has("dir/big.bin", big) || !b.has("small.txt", []byte("hello")) {
 		t.Fatal("B did not get the files")
 	}
 	// C learns what B holds, then pulls: the blocks come from both A and B
-	b.svc.scanAll()
-	for _, p := range c.svc.otherPeers() {
-		if _, _, err := c.svc.source(p).Index("docs", 0); err != nil {
+	b.svc.ScanAll()
+	for _, p := range c.svc.OtherPeers() {
+		if _, _, err := c.svc.Source(p).Index("docs", 0); err != nil {
 			t.Fatal(err)
 		}
 	}
-	a0, b0 := a.svc.served.Load(), b.svc.served.Load()
-	c.svc.syncAll()
+	a0, b0 := a.svc.Served.Load(), b.svc.Served.Load()
+	c.svc.SyncAll()
 	if !c.has("dir/big.bin", big) {
 		t.Fatal("C did not get the file")
 	}
-	fromA, fromB := a.svc.served.Load()-a0, b.svc.served.Load()-b0
+	fromA, fromB := a.svc.Served.Load()-a0, b.svc.Served.Load()-b0
 	if fromA == 0 || fromB == 0 {
 		t.Fatalf("both A and B should have served blocks to C: A %d, B %d", fromA, fromB)
 	}
@@ -81,12 +84,12 @@ func TestFilesSpreadAcrossTheCluster(t *testing.T) {
 	a.write(t, "dir/big.bin", []byte("now small"))
 	time.Sleep(10 * time.Millisecond)
 	for _, n := range []*fdTestNode{a, b, c} {
-		n.svc.scanAll()
+		n.svc.ScanAll()
 	}
 	for i := 0; i < 3; i++ {
 		for _, n := range []*fdTestNode{a, b, c} {
-			n.svc.syncAll()
-			n.svc.scanAll()
+			n.svc.SyncAll()
+			n.svc.ScanAll()
 		}
 	}
 	for _, n := range []*fdTestNode{a, b, c} {
@@ -107,8 +110,8 @@ func TestFilesStatusAndList(t *testing.T) {
 	a.write(t, "top.txt", []byte("1234"))
 	a.write(t, "d/x.txt", []byte("12"))
 	a.write(t, "d/sub/y.txt", []byte("1"))
-	a.svc.scanAll()
-	b.svc.syncAll()
+	a.svc.ScanAll()
+	b.svc.SyncAll()
 
 	l, total, ok := b.svc.List("docs", "", 100)
 	if !ok || total != 2 || l[0].Kind != "dir" || l[0].Name != "d" || l[1].Name != "top.txt" || l[1].Size != 4 {

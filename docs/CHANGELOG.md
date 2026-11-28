@@ -1,5 +1,80 @@
 # Changelog
 
+## [v121] - 2026-11-28 — the virtual-MAC Test button and tooltip work again
+
+### Fixed
+- **The Test button on Monitor ▸ Gateways threw an error and did nothing.** It called `vmacTestPopup`, which was defined nowhere (already missing in v116). It now opens a popup titled "Virtual MAC test · <gateway>". The popup runs the test on the node picked in the Node menu (`POST /api/vmactest`), which takes a few seconds, then shows:
+  - the result: *Delivered*, *NOT delivered* or *Inconclusive*;
+  - one line for each address family;
+  - when the result is *NOT delivered*, a hint to turn on real MAC addresses.
+  
+  A failure shows as plain red text.
+- **The gateway's tooltip on Topology threw an error** whenever the node had a test result (which it has from the test that runs when a gateway starts), because `vmacLine` was defined nowhere. Now the tooltip ends with, for example, "Virtual MACs: test inconclusive (tested 17s ago) — …". A *NOT delivered* result is not repeated, because the status line already says it.
+
+### Changed
+- The help for Monitor ▸ Gateways now explains the Test button and its three results, and lists `filedir --test-vmac --group 100`.
+
+### Verified
+- gofmt, `go build`, `go vet ./...`, `go test -race -count=1 ./...`, `CGO_ENABLED=0 go vet ./...` and `CGO_ENABLED=0 go test ./...`, builds for linux amd64, arm64, arm, 386 and riscv64, `node --check` of every script; the eslint pass over the 23 scripts finds no undefined name any more.
+- **A real daemon with real PAM** and a gateway whose interface is missing, so the real result is *Inconclusive*. In Chromium, light and dark:
+  - **Test** opens the popup with that result, and Close closes it;
+  - the Topology tooltip shows the line;
+  - no script errors.
+
+### Not verified
+- The *Delivered* and *NOT delivered* results in the popup. They need a router on a real network, which the sandbox does not have. The popup shows all three results the same way, from the same fields.
+
+## [v120] - 2026-11-28 — the Go code is split into packages, and the GUI into one script per page
+
+### Changed
+- **The Go code is now six packages instead of one.** Before, all 290 files were one `package main`, where any file could reach into any other. Now each package imports only the ones below it:
+  - `internal/core`: configuration, the gateway engines, supervisor, certificates, backups, updates, captures and shared helpers (24,839 lines, 321 tests).
+  - `internal/cluster`: the signed, pinned node channel, joining, the election, shared settings and rolling updates (5,322 lines, 43 tests).
+  - `internal/files`: file sync over the cluster's file port (2,869 lines, 5 tests).
+  - `internal/web`: the management GUI, the files site, sign-in, sessions and the relay (5,080 lines, 23 tests).
+  - `internal/mcp`: the MCP endpoint (2,129 lines, 19 tests).
+  - `main` in `source/`: the CLI, the management layer (`Mgmt`), the status server, alerts and the scheduler (10,589 lines, 255 tests that need a whole node).
+- **Lower packages no longer reach up.** Before the move, each place where lower code used higher code was replaced with an interface or a hook:
+  - the cluster uses `ClusterHost`, which `Mgmt` fills in;
+  - the web server uses `WebHost` and `StatusHost`;
+  - the file sync hands the cluster its file-port handlers (`SetFileRoutes`);
+  - `Mgmt` hands the cluster `/cluster/proxy` and `/cluster/websession` (`SetRoutes`);
+  - MCP attaches itself to the web server's `/mcp` (`SetMCP`);
+  - the gateway and anycast uptime bookkeeping moved into the cluster;
+  - the capture download asks `Mgmt` for the packets (`CapturePcap`).
+- **How the move was done.** A tool driven by the type checker moved each declaration. It exported the 737 names used across packages and qualified every use. Struct fields that became exported got `json:"-"`, so no JSON reply, config file or cluster message changed. `go:embed` cannot reach above its directory, so `embed.go` in `source/` embeds `webui/` and `VERSION` and hands them down.
+- **`webui/app.js` (6,734 lines) is now 23 scripts in `webui/app/`:**
+  - `core.js` holds what every page uses: state, the API, the drawing helpers, the shell and sign-in.
+  - There is one file per page: `files.js`, `topology.js`, `settings.js`, `cluster.js`, `updates.js` and the rest.
+  - `boot.js` comes last.
+  - They are classic scripts sharing one scope, in the same order as before, so nothing runs differently.
+  - `index.html` loads all of them. `files.html` (the files site) loads only `core.js`, `files.js` and `boot.js`, and the files site now serves only those three; before, it served the whole GUI's code.
+  - The server answers `/app/<name>.js`, with the version filled in for the reload-after-upgrade check. `/app.js` is gone.
+- Tests that read Go or GUI source by name (the op names, the routes of both sites, help coverage, hints, the weak-key list) now read every file of that name in the tree, or the scripts `index.html` loads.
+
+### Emptied (kept, never deleted)
+- 162 `.go` files in `source/` whose code moved into `internal/` now hold only `package main` and a comment naming where the code went. `webui/app.js` is emptied the same way. They are kept so a tree copied over an older one still builds. They can go in a release where the owner allows deletions.
+
+### Not fixed (found while splitting the GUI)
+- **Two GUI functions are called but defined nowhere,** and were not in v116 either:
+  - `vmacTestPopup`: the **Test** button on Monitor ▸ Gateways throws when clicked.
+  - `vmacLine`: the gateway tooltip on the topology map throws when a gateway reports a vMAC check result.
+  - The server side (`POST /api/vmactest`, `filedir --vmac-test`) is there and works.
+
+### Verified
+- gofmt, `go build`, `go vet ./...`, `go test -race -count=1 ./...`, `CGO_ENABLED=0 go vet ./...` and `CGO_ENABLED=0 go test ./...` (666 tests, the same as before the split), builds for linux amd64, arm64, arm, 386 and riscv64, `node --check` of every script.
+- An eslint pass over the 23 scripts, each seeing what the others declare, found no undefined or twice-declared name apart from the two above.
+- **Three real daemons, each in its own mount namespace with real PAM:**
+  - joined into a cluster, and files made, edited and deleted on different nodes reached all three;
+  - a shared-settings edit on a replica reached every node, while a per-node field stayed local;
+  - an edit made on another node through the Node menu's relay was recorded as `fdtest via 127.0.0.1:4411`;
+  - MCP `tools/list`, `files_list`, `files_read` and `files_status` worked, and `--cluster-promote` worked;
+  - `--update-upload` and `--update-push all` of this tree at v120: every node built the new layout, re-exec'd and reached guard state `ok`.
+- **Chromium, light and dark:** all 26 pages load with no script error; the "?" panel and the Node menu work; `files.html` with only its three scripts lists the folder.
+
+### Not verified
+- The files site on a real gateway address: there is no gateway in the sandbox. It is covered by the Go tests, which also check that it refuses the other pages' scripts, and by loading `files.html` in Chromium against the management server.
+
 ## [v119] - 2026-11-28 — the empty placeholder files and a stale nested copy are gone
 
 ### Removed

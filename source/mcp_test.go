@@ -7,32 +7,19 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-)
 
-func TestMCPACLNormalised(t *testing.T) {
-	got, err := normMCPACL([]string{" 10.1.1.50  RW", "10.1.0.0/24", "10.1.1.50", "Mon.Example.com.", "2001:db8::5 ro", "192.0.2.9 read-write"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(got, "|") != "10.1.1.50 rw|10.1.0.0/24|mon.example.com|2001:db8::5|192.0.2.9 rw" {
-		t.Fatalf("%q", got)
-	}
-	for _, bad := range []string{"10.1.0.0/24 rw", "mon.example.com rw", "10.1.1.50 admin", "10.1.1.50 rw extra", "not an address"} {
-		if _, err := normMCPACL([]string{bad}); err == nil {
-			t.Errorf("%q was accepted", bad)
-		}
-	}
-}
+	"filedir/internal/core"
+)
 
 // mcpEnv is a web server whose MCP access list is acl; post sends one JSON-RPC message and returns the HTTP status and body.
 func mcpEnv(t *testing.T, acl ...string) (*webEnv, func(msg string, hdr ...string) (int, map[string]any)) {
 	t.Helper()
 	e := newWebEnv(t)
 	e.mg.webH = e.ws.Handler()
-	sup := e.ws.status.sup
-	sup.mu.Lock()
-	sup.dc.Settings.MCPACL = acl
-	sup.mu.Unlock()
+	sup := e.ws.Status.Sup()
+	sup.Mu.Lock()
+	sup.Dc.Settings.MCPACL = acl
+	sup.Mu.Unlock()
 	return e, func(msg string, hdr ...string) (int, map[string]any) {
 		req, _ := http.NewRequest("POST", e.ts.URL+"/mcp", strings.NewReader(msg))
 		req.Header.Set("Content-Type", "application/json")
@@ -141,24 +128,24 @@ func TestMCPRefusesBrowsersAndGET(t *testing.T) {
 
 func TestMCPResultLimitSetting(t *testing.T) {
 	e, _ := mcpEnv(t, "127.0.0.1")
-	sup := e.ws.status.sup
-	if sup.mcpResultLimit() != 1<<20 {
-		t.Fatalf("default %d", sup.mcpResultLimit())
+	sup := e.ws.Status.Sup()
+	if sup.McpResultLimit() != 1<<20 {
+		t.Fatalf("default %d", sup.McpResultLimit())
 	}
-	sup.mu.Lock()
-	sup.dc.Settings.MCPMaxResultMB = 4
-	sup.mu.Unlock()
-	if sup.mcpResultLimit() != 4<<20 {
-		t.Fatalf("4 MB: %d", sup.mcpResultLimit())
+	sup.Mu.Lock()
+	sup.Dc.Settings.MCPMaxResultMB = 4
+	sup.Mu.Unlock()
+	if sup.McpResultLimit() != 4<<20 {
+		t.Fatalf("4 MB: %d", sup.McpResultLimit())
 	}
 	for _, n := range []int{-1, 9} {
-		dc := newDaemonConfig()
+		dc := core.NewDaemonConfig()
 		dc.Settings.MCPMaxResultMB = n
 		if err := dc.Validate(); err == nil {
 			t.Errorf("accepted %d MB", n)
 		}
 	}
-	dc := newDaemonConfig()
+	dc := core.NewDaemonConfig()
 	dc.Settings.MCPMaxResultMB = 1
 	if err := dc.Validate(); err != nil || dc.Settings.MCPMaxResultMB != 0 {
 		t.Errorf("1 MB is the default and is not written: %v %d", err, dc.Settings.MCPMaxResultMB)
@@ -177,12 +164,12 @@ func requireGateTools(t *testing.T, post func(string, ...string) (int, map[strin
 	_, m := post(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, hdr...)
 	have := toolNames(t, m)
 	for _, want := range []string{"list_nodes", "get_topology", "files_status", "files_list"} {
-		if !containsStr(have, want) {
+		if !core.ContainsStr(have, want) {
 			t.Errorf("%s is not offered: %v", want, have)
 		}
 	}
 	for _, gone := range mcpClusterGone {
-		if containsStr(have, gone) {
+		if core.ContainsStr(have, gone) {
 			t.Errorf("%s is offered", gone)
 		}
 		if _, m := post(mcpCall(gone, `{}`), hdr...); m["error"] == nil {

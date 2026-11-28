@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"filedir/internal/files"
 )
 
 // An assistant gets a link from the MCP server and moves a file with plain HTTP: the bytes never pass through the conversation.
@@ -71,7 +73,7 @@ func TestMCPTransferLinks(t *testing.T) {
 	if code, _ := do("PUT", strings.Replace(up, "/up/", "/up/x", 1), []byte("x")); code != 404 {
 		t.Errorf("a changed token was taken: %d", code)
 	}
-	old := "/up/" + pubLinkSign(e.ws.linkKey(pubUpContext), pubLink{Folder: "docs", Path: "in/big.bin", Exp: time.Now().Add(-time.Minute).Unix()}) + "/big.bin"
+	old := "/up/" + files.PubLinkSign(e.ws.LinkKey(files.PubUpContext), files.PubLink{Folder: "docs", Path: "in/big.bin", Exp: time.Now().Add(-time.Minute).Unix()}) + "/big.bin"
 	if code, _ := do("PUT", e.ts.URL+old, []byte("x")); code != 404 {
 		t.Errorf("an expired link was taken: %d", code)
 	}
