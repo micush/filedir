@@ -134,7 +134,7 @@ const FILEDIR_HELP = {
     title: "Configure: Settings ▸ Daemon Log",
     body: [
       "The **Daemon Log** tab of **Configure ▸ Settings** says how much detail filedir's own log records (what the program itself did) and, if you want, sends a copy of the log to a syslog server.",
-      "**Every change saves and applies as soon as you leave the field or tick the box.** There is no Save button. If FileDirector refuses a value, a red *Not saved* message says why and nothing is changed until you correct it.",
+      "**Every change saves and applies as soon as you leave the field or tick the box.** There is no Save button. If FileDirector refuses a value, a red *Not saved* message says why and nothing is changed until you correct it. A table row still missing a field waits until you leave the row.",
       ["h", "What you can do here"],
       ["ul", ["Choose how much detail the log records.", "Send the log to a syslog server over TCP, UDP or TLS.", "Check that the server is reachable, and send it a test message."]],
       ["h", "Step by step: change the log level"],
@@ -155,7 +155,7 @@ const FILEDIR_HELP = {
     title: "Configure: Settings ▸ DNS",
     body: [
       "The **DNS** tab of **Configure ▸ Settings** makes this node put its own addresses into DNS by itself, so its name always points at the address it has now. It uses RFC 2136 dynamic updates, signed with a TSIG key.",
-      "**Every change saves and applies as soon as you leave the field or tick the box.** There is no Save button. If FileDirector refuses a value, a red *Not saved* message says why and nothing is changed until you correct it.",
+      "**Every change saves and applies as soon as you leave the field or tick the box.** There is no Save button. If FileDirector refuses a value, a red *Not saved* message says why and nothing is changed until you correct it. A table row still missing a field waits until you leave the row.",
       ["h", "What you can do here"],
       ["ul", ["Switch on the registration of this node's addresses and give it the TSIG key the DNS server expects.", "Choose the domain, the server, how often it checks and which interfaces to leave out.", "Run a check at once, see what it found and what failed, and take this node's records out of DNS."]],
       ["h", "What it registers"],

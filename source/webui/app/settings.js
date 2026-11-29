@@ -313,7 +313,14 @@ function rowTable(spec, lines) {
     });
     tr.addEventListener("contextmenu", (e) => rowMenu(menuFor(row))(e));
     tr.addEventListener("keydown", (e) => { if (e.key === "Escape" && row.fresh && isBlank(row)) { e.stopPropagation(); if (document.activeElement) document.activeElement.blur(); dropBlank(row); } });
-    tr.addEventListener("focusout", () => setTimeout(() => { if (!tr.contains(document.activeElement)) dropBlank(row); }, 0));
+    // a row still missing a field is not saved while the focus is in it (the name typed, Tab to the path): it saves, or says what is missing, once the focus leaves the row
+    let held = false;
+    tr.addEventListener("change", (e) => { held = !!spec.mark(cells(row)); if (held) e.stopPropagation(); });
+    tr.addEventListener("focusout", () => setTimeout(() => {
+      if (tr.contains(document.activeElement)) return;
+      if (dropBlank(row)) { held = false; return; }
+      if (held) { held = false; changed(); }
+    }, 0));
     mark(tr, row);
     return tr;
   }

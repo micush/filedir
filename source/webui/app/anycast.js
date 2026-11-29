@@ -19,18 +19,6 @@ VIEWS.anycast = (() => {
     for (const [k, tr] of rows) tr.classList.toggle("sel", k === key);
   }
 
-  // a password box with an eye beside it: click to see what is typed, click again to hide it
-  function withEye(input) {
-    const btn = h("button", { class: "pweye", type: "button", title: "Show password", "aria-label": "Show password", "aria-pressed": "false", onclick: () => {
-      const show = input.type === "password";
-      input.type = show ? "text" : "password";
-      btn.setAttribute("aria-pressed", String(show));
-      btn.title = show ? "Hide password" : "Show password"; btn.setAttribute("aria-label", btn.title);
-      btn.classList.toggle("on", show);
-    } }, "\u{1F441}");
-    return h("div", { class: "pwwrap" }, input, btn);
-  }
-
   function neighborRow(n, idx) {
     const as = h("input", { class: "as", type: "text", inputmode: "numeric", pattern: "[0-9]*", autocomplete: "off", value: String(n.remote_as), "aria-label": "AS of " + n.peer });
     const desc = h("input", { type: "text", value: n.description || "", maxlength: "60", "aria-label": "Description of " + n.peer });
@@ -57,7 +45,7 @@ VIEWS.anycast = (() => {
         await load();
       });
     });
-    return h("tr", { "data-peer": n.peer }, h("td", {}, peer), h("td", {}, as), h("td", {}, desc), h("td", {}, withEye(pw)), h("td", {}, mh), h("td", {}, on));
+    return h("tr", { "data-peer": n.peer }, h("td", {}, peer), h("td", {}, as), h("td", {}, desc), h("td", {}, pw), h("td", {}, mh), h("td", {}, on));
   }
 
   // the new row: becomes a neighbor once it has an address and an AS
@@ -75,7 +63,7 @@ VIEWS.anycast = (() => {
     };
     for (const el of [peer, as, desc, pw, mh]) el.addEventListener("change", commit);
     draft = { peer, focus: () => peer.focus() };
-    return h("tr", { "data-peer": "" }, h("td", {}, peer), h("td", {}, as), h("td", {}, desc), h("td", {}, withEye(pw)), h("td", {}, mh), h("td", {}));
+    return h("tr", { "data-peer": "" }, h("td", {}, peer), h("td", {}, as), h("td", {}, desc), h("td", {}, pw), h("td", {}, mh), h("td", {}));
   }
 
   function drawNeighbors() {
@@ -189,7 +177,7 @@ VIEWS.anycast = (() => {
         await oload();
       });
     });
-    return h("tr", { "data-iface": f.name }, h("td", { class: "mono" }, f.name), h("td", {}, area), h("td", {}, link), h("td", {}, withEye(key)), h("td", {}, on));
+    return h("tr", { "data-iface": f.name }, h("td", { class: "mono" }, f.name), h("td", {}, area), h("td", {}, link), h("td", {}, key), h("td", {}, on));
   }
 
   // the new row: becomes an interface once it has a name
@@ -211,7 +199,7 @@ VIEWS.anycast = (() => {
     };
     for (const el of [name, area, link, key]) el.addEventListener("change", commit);
     odraft = { name, focus: () => name.focus() };
-    return h("tr", { "data-iface": "" }, h("td", {}, name, dl), h("td", {}, area), h("td", {}, link), h("td", {}, withEye(key)), h("td", {}));
+    return h("tr", { "data-iface": "" }, h("td", {}, name, dl), h("td", {}, area), h("td", {}, link), h("td", {}, key), h("td", {}));
   }
 
   function drawOSPF() {
