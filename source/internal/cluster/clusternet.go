@@ -1353,6 +1353,9 @@ func (c *Cluster) Run(ctx context.Context) {
 	c.Mu.Lock()
 	c.runCtx = ctx // a release fetched in the background stops with the node
 	c.Mu.Unlock()
+	// the first round goes out at once, not after an interval: a node that has just restarted (an update) knows how the others are
+	// within a second or two, and its pages do not show them all as down meanwhile
+	first := true
 	for {
 		c.Mu.Lock()
 		iv := time.Duration(c.cfg.SyncIntervalSec) * time.Second
@@ -1360,10 +1363,14 @@ func (c *Cluster) Run(ctx context.Context) {
 		if iv < time.Second {
 			iv = 5 * time.Second
 		}
+		wait := iv
+		if first {
+			wait, first = 0, false
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(iv):
+		case <-time.After(wait):
 		case <-c.kick:
 		}
 		sctx, cancel := context.WithTimeout(ctx, 40*time.Second)
@@ -1595,6 +1602,7 @@ func (c *Cluster) View() ClusterView {
 	})
 	for _, p := range snap.Peers {
 		pv := core.PeerView{Addr: p.Addr, NodeID: p.NodeID, Fingerprint: p.Fp, IsPrimary: p.Addr == snap.PrimaryAddr}
+		pv.Checking = c.Info[p.Addr] == nil // not asked yet since this node started (its first round is still out)
 		if pi := c.Info[p.Addr]; pi != nil {
 			pv.Reachable, pv.LastSeen, pv.Error = pi.Reachable, pi.LastSeen, pi.Err
 			pv.Restarting = restartingInfo(pi)
@@ -1651,6 +1659,7 @@ func (c *Cluster) UpdateNodes() []core.UpdateNode {
 	out[0].SoakSec = soak[snap.SelfAddr]
 	for _, p := range snap.Peers {
 		n := core.UpdateNode{Addr: p.Addr, Queued: intent.Wants(p.Addr), SoakSec: soak[p.Addr]}
+		n.Checking = c.Info[p.Addr] == nil // not asked yet since this node started
 		if pi := c.Info[p.Addr]; pi != nil {
 			n.Restarting = restartingInfo(pi)
 			n.Reachable, n.Running, n.Source, n.Updating, n.Failed = pi.Reachable, pi.Msg.Version, pi.Msg.SourceVersion, pi.Msg.Updating, pi.Msg.UpdateFailed
@@ -2208,4 +2217,12 @@ func GroupIDSet(dc *core.DaemonConfig) map[int]bool {
 		s[g.GroupID] = true
 	}
 	return s
+}
+
+// ForgetPeers drops what this node knows of the others, as a restart does, and sets the time between rounds (tests).
+func (c *Cluster) ForgetPeers(syncIntervalSec int) {
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
+	c.Info = map[string]*peerInfo{}
+	c.cfg.SyncIntervalSec = syncIntervalSec
 }

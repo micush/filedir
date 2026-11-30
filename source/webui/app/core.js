@@ -693,7 +693,7 @@ function renderTopbar() {
     const self = selfNode();
     sel.append(h("option", { value: "" }, nodeLabel(self) + " (this node)"));
     for (const n of state.nodes.filter((x) => !x.self)) {
-      const o = h("option", { value: n.addr }, nodeLabel(n) + (n.is_primary ? " · primary" : "") + (n.reachable ? "" : " · unreachable"));
+      const o = h("option", { value: n.addr }, nodeLabel(n) + (n.is_primary ? " · primary" : "") + (n.reachable ? "" : n.checking ? " · checking…" : " · unreachable"));
       if (!n.reachable && n.addr !== state.target) o.disabled = true;
       sel.append(o);
     }
@@ -914,7 +914,7 @@ const membersTable = (v, onRemove, named) => {
     named ? h("td", { class: "nname", title: p.addr }, p.hostname || p.addr, p.self ? " ★" : "", soakMark(p.soak_sec)) : h("td", { class: "mono" }, p.addr, p.self ? " ★" : "", soakMark(p.soak_sec)),
     named ? h("td", { class: "mono" }, (p.ips && p.ips.length) ? p.ips.map((ip) => h("div", {}, ip)) : "–") : null,
     h("td", {}, pill(roleOf(p), p.is_primary ? "ok" : "info")),
-    h("td", {}, p.reachable ? pill("yes", "ok") : p.restarting ? pill("restarting", "info") : pill("NO", "bad"), p.updating || p.restarting ? [" ", pill("updating", "warn")] : null),
+    h("td", {}, p.reachable ? pill("yes", "ok") : p.checking ? pill("checking…", "info") : p.restarting ? pill("restarting", "info") : pill("NO", "bad"), p.updating || p.restarting ? [" ", pill("updating", "warn")] : null),
     h("td", { class: "num" }, p.reachable ? p.epoch : "–"),
     h("td", { class: "num" }, p.version || "–"), h("td", { class: "num" }, p.source_version || "–"),
     h("td", {}, p.self ? "now" : when(p.last_seen)),
