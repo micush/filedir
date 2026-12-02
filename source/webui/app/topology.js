@@ -543,6 +543,7 @@ VIEWS.topology = (() => {
     "-",
     ["Edit", null, "", [["Gateway", () => gatewayForm(g)], ["MCP", () => selectTab("cfg_mcp")]]],
     ["Add", null, "", [nodeAddItem(g), ["Anycast address", () => anycastForm(g)]]],
+    ["Paste", null, "", pasteAnySubs(g)],
     ...pauseItems("", (sc) => !!g[sc === "all" ? "paused_all" : "paused"], (sc, p) => pauseGateway(g, sc, p)), "-", ["Delete", delSel, "danger"]];
   // Pause / resume announcing one anycast address: on this node only (kept in this node's own settings) or on every node (shared)
   const anyPauseList = (g, scope) => (scope === "all" ? "paused_vips" : "paused_vips_here");

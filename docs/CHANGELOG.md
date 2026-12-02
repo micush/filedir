@@ -1,5 +1,9 @@
 # Changelog
 
+## [v131] - 2026-12-02 — Topology: Paste anycast on a gateway
+
+Right-click an anycast address ▸ Copy ▸ Anycast address / All anycast addresses, then right-click another gateway ▸ *Paste* ▸ the same two choices. The paste was written but the gateway's menu did not list it.
+
 ## [v130] - 2026-12-02 — Every card and stat tile gets the dashboard look; the Files browser panes
 
 v128 ported the dashboard pages but left the base card styling of the older look, so the cards on the Configure pages and elsewhere were unchanged. Cards (`.card`) are now rounded with the gradient line on top, and the small stat tiles (`.stat`) have the corner disc and the lift on hover, as in indir. The Files browser also keeps its layout and has no tiles; its folders and files panes get a quiet blue glow, a fine top light, softer row hovers and a tinted selection (this replaces v129's row of tiles).
