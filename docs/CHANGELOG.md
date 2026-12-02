@@ -1,5 +1,21 @@
 # Changelog
 
+## [v130] - 2026-12-02 — Every card and stat tile gets the dashboard look; the Files browser panes
+
+v128 ported the dashboard pages but left the base card styling of the older look, so the cards on the Configure pages and elsewhere were unchanged. Cards (`.card`) are now rounded with the gradient line on top, and the small stat tiles (`.stat`) have the corner disc and the lift on hover, as in indir. The Files browser also keeps its layout and has no tiles; its folders and files panes get a quiet blue glow, a fine top light, softer row hovers and a tinted selection (this replaces v129's row of tiles).
+
+Verified: the Files (Monitor) page rendered in headless Chrome against stub data; go vet and go test pass.
+
+Not verified: every Configure page was not screenshotted; the Files browser was last rendered before the card change.
+
+## [v129] - 2026-12-02 — The Files browser gets the dashboard look
+
+The Files browser (the tree, the list and the icon view) keeps its layout and behaviour. It now has a row of tiles above it for the open folder (files, folders, size, sync state), rounded gradient panes, an accent bar on the open folder and the selected rows, and a pill-shaped filter box. The tiles are redrawn only when a number changes, so the page's 5 s refresh does not make them flicker.
+
+Verified: `node --check app/files.js`; the page rendered in headless Chrome against stub data (list view); go vet and go test pass.
+
+Not verified: the icon view, the trash view, drag and drop, a live node, narrow screens.
+
 ## [v128] - 2026-12-02 — The dashboard look on every page
 
 The web UI now looks like the indir dashboard: a hero ring and tiles on Files (Monitor; folders in step), Alerts, Capture, Certificate, Cluster, Gateways, Log, Nodes, Node, Scheduler, Updates, Users, History and the Anycast pages, with the shared page kit (`app/kit.js`) and the Dashboard styles. The Files status hero is redrawn only when a number changes, so the ring does not replay its sweep on every 5 s poll. No daemon behaviour changed.
