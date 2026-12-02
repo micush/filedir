@@ -1,5 +1,13 @@
 # Changelog
 
+## [v128] - 2026-12-02 — The dashboard look on every page
+
+The web UI now looks like the indir dashboard: a hero ring and tiles on Files (Monitor; folders in step), Alerts, Capture, Certificate, Cluster, Gateways, Log, Nodes, Node, Scheduler, Updates, Users, History and the Anycast pages, with the shared page kit (`app/kit.js`) and the Dashboard styles. The Files status hero is redrawn only when a number changes, so the ring does not replay its sweep on every 5 s poll. No daemon behaviour changed.
+
+Verified: every `app/*.js` passes `node --check`; Files (Monitor), Alerts and Certificate rendered in headless Chrome against stub data; gofmt, go vet and go test pass; builds for amd64, arm64, arm, 386 and riscv64.
+
+Not verified: the other ported pages were not screenshotted; a live node; the ring behaviour in a real browser. Not changed: the Files browser, Host, MCP usage and Settings pages. Not ported (indir-only): topology Recheck and the combined filter/search box.
+
 ## [v127] - 2026-12-01 — The cluster no longer splits when the primary's host is renamed
 
 ### Fixed

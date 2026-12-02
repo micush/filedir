@@ -24,12 +24,21 @@ VIEWS.certificate = (() => {
   function drawInfo(c) {
     if (tools) tools.classList.toggle("hidden", c.source === "files");
     const left = c.expired ? pill("Expired", "bad") : pill(c.days_left + " days left", c.expires_soon ? "warn" : "ok");
-    clear(info).append(h("div", { class: "card" },
+    const days = c.expired ? 0 : Number(c.days_left);
+    const tone = c.error || c.expired ? "bad" : c.expires_soon ? "warn" : "ok";
+    clear(info).append(...(c.error ? [] : [KIT.top(
+      KIT.hero({ score: Math.min(1, days / 90), tone, text: c.expired ? "0" : String(days), cap: "days left", head: c.expired ? "The certificate has expired" : c.expires_soon ? "The certificate expires soon" : "The certificate is valid", sub: "until " + when(c.not_after) }),
+      KIT.tiles([
+        { tone: c.source === "self-signed" ? "warn" : "ok", icon: "cert", label: "Trust", value: c.source === "self-signed" ? "Self-signed" : "Custom", sub: c.source === "self-signed" ? "browsers show a warning" : "from your own authority" },
+        { tone: "t3", icon: "tag", label: "Issued to", value: h("span", { class: "dash-tile-small" }, c.subject), sub: "by " + c.issuer },
+        { tone: "t7", icon: "globe", label: "Names", value: String(new Set([...(c.dns_names || []), ...(c.ip_addresses || [])]).size), sub: "DNS names and addresses" },
+        { tone: "t5", icon: "box", label: "Source", value: h("span", { class: "dash-tile-small" }, sourceLabel[c.source] || c.source), sub: c.chain_length + " in the chain" }]))]),
+      h("div", { class: "card" },
       h("header", {}, h("h2", {}, tc("Current certificate")), pill(c.source === "self-signed" ? "Not trusted by browsers" : "Custom", c.source === "self-signed" ? "warn" : "ok"), c.error ? pill("problem", "bad") : left),
       h("div", { class: "body" }, c.error ? h("div", { class: "notice bad" }, c.error) : kv([
         ["Where it comes from", sourceLabel[c.source] || c.source],
         ["Issued to", c.subject], ["Issued by", c.issuer + (c.self_signed ? " (itself)" : "")],
-        ["Valid for", [...new Set([...c.dns_names, ...c.ip_addresses])].join(", ") || "–"],
+        ["Valid for", [...new Set([...(c.dns_names || []), ...(c.ip_addresses || [])])].join(", ") || "–"],
         ["Valid", when(c.not_before) + " → " + when(c.not_after)],
         ["SHA-256", h("span", { class: "mono wrapall" }, c.fingerprint)],
         c.source === "files" && c.cert_file ? ["Files", h("span", { class: "mono" }, c.cert_file + ", " + c.key_file)] : null,

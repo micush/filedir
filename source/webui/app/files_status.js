@@ -4,7 +4,7 @@
 // ── Files, Monitor  (API: GET /api/files/status) ─────────────────────────────────
 // How syncing is going: every node's folders, what each holds, when it was last scanned and when it last synced with each other node.
 VIEWS.files_status = (() => {
-  let box, rep, repCard, disk, diskCard, status, seq = 0;
+  let box, topBox, topSig = "", rep, repCard, disk, diskCard, status, seq = 0;
   const count = (v) => (Number(v) || 0).toLocaleString();
   const size = (n) => (n >= 1073741824 ? (n / 1073741824).toFixed(1) + " GB" : n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : n >= 1024 ? (n / 1024).toFixed(1) + " kB" : n + " B");
   const ago = (u) => { if (!u) return "never"; const s = Math.max(0, Math.floor(Date.now() / 1000 - u)); return s < 90 ? s + " s ago" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 172800 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " d ago"; };
@@ -237,6 +237,28 @@ VIEWS.files_status = (() => {
       const key = knownNodes().map((n) => n.node + (n.name || "") + n.folders.length).join("|");
       if (key !== speedKey) { speedKey = key; drawSpeed(); }   // not every poll: a menu that is open would close
     }
+    // the top: how many folders are in step; redrawn only when a number changed, as a new hero would replay the ring's sweep on every poll
+    {
+      const fl = nodes.flatMap((n) => n.folders.map((f) => ({ f, n })));
+      const bad = fl.filter(({ f }) => f.error || (f.peers || []).some((p) => p.error)).length;
+      const behind = fl.filter(({ f }) => !f.error && !f.paused && (f.peers || []).some((p) => !p.error && now / 1000 - p.at > 120) && !(f.peers || []).some((p) => p.error)).length;
+      const paused = fl.filter(({ f }) => f.paused).length, ok = fl.length - bad - behind - paused;
+      const nFiles = fl.reduce((a, { f }) => a + (Number(f.files) || 0), 0), nConf = fl.reduce((a, { f }) => a + (Number(f.conflicts) || 0), 0);
+      const sig = JSON.stringify([nodes.length, fl.length, bad, behind, paused, nFiles, nConf, !!partial]);
+      if (sig !== topSig) {
+        topSig = sig;
+        const tone = !fl.length ? "idle" : bad ? "bad" : behind ? "warn" : "ok";
+        clear(topBox).append(!fl.length ? "" : KIT.top(
+          KIT.hero({ score: fl.length ? ok / fl.length : 1, tone, text: ok + "/" + fl.length, cap: "in step",
+            head: bad ? bad + (bad === 1 ? " folder has a problem" : " folders have a problem") : behind ? behind + (behind === 1 ? " folder is behind" : " folders are behind") : "Every folder is in step",
+            sub: nodes.length + (nodes.length === 1 ? " node" : " nodes") + (paused ? " · " + paused + " paused" : "") }),
+          KIT.tiles([
+            { tone: "t1", icon: "nodes", label: "Nodes", value: String(nodes.length), sub: partial ? "asking the others…" : "answering" },
+            { tone: "t3", icon: "flow", label: "Folders", value: String(fl.length), sub: paused ? paused + " paused" : "all syncing" },
+            { tone: "t7", icon: "dev", label: "Files", value: count(nFiles), sub: "in all folders" },
+            { tone: nConf ? "warn" : "ok", icon: nConf ? "warn" : "ok", label: "Conflicts", value: count(nConf), sub: nConf ? "need a decision" : "none" }])));
+      }
+    }
     const pies = diskPies(nodes); diskCard.hidden = !pies.length; disk.replaceChildren(...pies);
     if (!nodes.some((n) => n.folders.length)) { box.append(h("div", { class: "empty" }, "No folders are set up. Add one under Configure ▸ Folders.")); }
     else {
@@ -267,7 +289,7 @@ VIEWS.files_status = (() => {
     try { const r = (await api("GET", "/api/files/status")).data; if (my === seq) { full = true; clear(status); const sx = [...box.querySelectorAll(".scroll")].map((el) => el.scrollLeft); draw(r); box.querySelectorAll(".scroll").forEach((el, i) => { el.scrollLeft = sx[i] || 0; }); } } catch (e) { fail(status)(e); }   // the page is redrawn every few seconds: a table that was scrolled stays where it was
   }
   return {
-    mount(main) { speedKey = null; full = false; status = h("div", { "aria-live": "polite" }); box = h("div", {}); rep = h("div", {}); speed = h("div", { class: "speedtest" }); repCard = section("Replication", rep); speedCard = section("Speed test", speed); repCard.hidden = true; disk = h("div", { class: "disks" }); diskCard = section("Disk space", disk); diskCard.hidden = true; main.append(status, section("Files", box), diskCard, repCard, speedCard); load(); },
+    mount(main) { topBox = h("div", {}); topSig = ""; speedKey = null; full = false; status = h("div", { "aria-live": "polite" }); box = h("div", {}); rep = h("div", {}); speed = h("div", { class: "speedtest" }); repCard = section("Replication", rep); speedCard = section("Speed test", speed); repCard.hidden = true; disk = h("div", { class: "disks" }); diskCard = section("Disk space", disk); diskCard.hidden = true; main.append(status, topBox, section("Files", box), diskCard, repCard, speedCard); load(); },
     async poll() { await load(); },
     poll_ms: 5000,
   };
