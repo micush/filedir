@@ -750,7 +750,7 @@ VIEWS.files = (() => {
         else if (ev.key === "ContextMenu" || (ev.key === "F10" && ev.shiftKey)) treeMenu(fo, p)(ev);
         else if (ev.key === "ArrowDown" || ev.key === "ArrowUp") { const all = [...tree.querySelectorAll(".tn")], i = all.indexOf(ev.currentTarget); const to = all[i + (ev.key === "ArrowDown" ? 1 : -1)]; if (to) { ev.preventDefault(); to.focus(); } }
       } },
-      h("button", { type: "button", class: "tw" + ((sub && !sub.length) || leaf.has(k) ? " none" : ""), tabindex: "-1", "aria-hidden": "true", onclick: (ev) => { ev.stopPropagation(); toggle(fo, p); } }, isOpen ? "▾" : "▸"),
+      h("button", { type: "button", class: "tw" + ((sub && !sub.length) || leaf.has(k) ? " none" : ""), tabindex: "-1", "aria-hidden": "true", onclick: (ev) => { ev.stopPropagation(); if (allOfThem(ev)) toggleAll(!isOpen); else toggle(fo, p); } }, isOpen ? "▾" : "▸"),
       treeRenaming === k ? h("span", { class: "tl" }, (here || within ? "📂 " : "📁 "), treeRenameInput(fo, p))
         : h("span", { class: "tl", onclick: () => treeNameClick(fo, p), ondblclick: () => clearTimeout(treeTimer) }, (here || within ? "📂 " : "📁 ") + name));   // the folder that is open, and every folder above it, show an open folder
     row.style.paddingLeft = (0.3 + depth * 1.05) + "rem";
@@ -801,6 +801,29 @@ VIEWS.files = (() => {
     const k = tkey(fo, p);
     if (opened.has(k)) opened.delete(k); else { opened.add(k); if (!kids.has(k)) await loadKids(fo, p); }
     treeDrawn = ""; drawTree();
+  }
+  // Ctrl-click on an arrow: every folder of the tree, level by level.  A level is read from the server only when it is opened, so there is a
+  // limit to how many are opened in one go; those left closed are opened by hand, or by doing it again on one of them.
+  const OPEN_MAX = 500;
+  let allSeq = 0;
+  async function toggleAll(on) {
+    const mine = ++allSeq;
+    if (!on) { opened.clear(); treeDrawn = ""; drawTree(); return; }
+    let level = (hasRoot() ? folders.filter((f) => f.id === ROOT) : folders).map((f) => [f.id, ""]), n = 0;
+    while (level.length && n < OPEN_MAX) {
+      const now = level.slice(0, OPEN_MAX - n), next = level.slice(now.length);
+      for (let i = 0; i < now.length; i += 8) {
+        await Promise.all(now.slice(i, i + 8).map(([fo, p]) => (kids.has(tkey(fo, p)) ? null : loadKids(fo, p))));
+        if (mine !== allSeq) return;   // closed again, or asked again, meanwhile
+      }
+      for (const [fo, p] of now) {
+        const k = tkey(fo, p);
+        if (!opened.has(k)) { opened.add(k); n++; }
+        for (const c of kids.get(k) || []) { const to = c.mount ? [c.mount, ""] : [fo, join(p, c.name)]; if (!leaf.has(tkey(...to))) next.push(to); }
+      }
+      level = next;
+      treeDrawn = ""; drawTree();
+    }
   }
   let loadAgain = false;
   async function load() {

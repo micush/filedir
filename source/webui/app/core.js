@@ -407,14 +407,31 @@ function renderTopoNav() {
     h("button", { type: "button", class: "nav-item add", onclick: () => { state.topo.action = "new"; selectTab("topology"); } }, "＋ New gateway"));
 }
 
-function openNavGroup(name) {
+// Ctrl-click (on a Mac ⌘-click) on a chevron opens or closes all of its kind: what was clicked goes the other way, and the rest go with
+// it.  The cards and lines that fold (<details>), all of the page or the dialog, do it here. The tree of the Files page does it where it is drawn.
+const allOfThem = (e) => e.ctrlKey || e.metaKey;
+document.addEventListener("click", (e) => {
+  const sum = allOfThem(e) && !e.defaultPrevented && e.target.closest ? e.target.closest("summary") : null, one = sum && sum.parentElement;
+  if (!one || one.tagName !== "DETAILS") return;
+  const inner = e.target.closest("a,button,input,select,label");
+  if (inner && sum.contains(inner)) return;
+  e.preventDefault();
+  const open = !one.open;
+  for (const d of (one.closest("dialog,[role=dialog],#main") || document).querySelectorAll("details")) d.open = open;
+});
+
+// The sidebar has one group open, the one of the page shown; navAll (Ctrl-click) keeps all of them open until a heading is clicked again.
+// Files (single) has nothing under it: "open" marks it as the page shown.
+let navAll = false;
+function navGroups(isOpen) {
   for (const g of root.querySelectorAll(".nav-group")) {
-    const open = g.dataset.group === name;
-    g.querySelector(".nav-group-label").classList.toggle("open", open);
-    g.querySelector(".nav-group-label").setAttribute("aria-expanded", String(open));
+    const label = g.querySelector(".nav-group-label"), open = isOpen(g.dataset.group, g.classList.contains("single"), label.classList.contains("open"));
+    label.classList.toggle("open", open);
+    label.setAttribute("aria-expanded", String(open));
     g.querySelector(".nav-items").classList.toggle("hidden", !open);
   }
 }
+const openNavGroup = (name) => navGroups((g, single) => (navAll && !single) || g === name);
 
 // The files site: the Files page under a thin header, and nothing else
 function showFilesShell() {
@@ -449,7 +466,12 @@ function showShell() {
   const s = state.session;
   const groups = [[FILES, []], [TOPO, []]].concat(NAV_GROUPS).map(([name, items]) => h("div", { class: "nav-group" + (name === FILES ? " single" : ""), "data-group": name },
     h("button", { type: "button", class: "nav-group-label", "aria-expanded": "false",
-      onclick: () => { if (name === FILES) selectTab("files"); else if (name === TOPO) selectTab("topology"); else openNavGroup(name); } },
+      onclick: (e) => {
+        const single = e.currentTarget.parentElement.classList.contains("single");
+        if (allOfThem(e) && !single) { navAll = e.currentTarget.getAttribute("aria-expanded") !== "true"; navGroups((g, one, was) => (one ? was : navAll)); return; }
+        navAll = navAll && single;
+        if (name === FILES) selectTab("files"); else if (name === TOPO) selectTab("topology"); else openNavGroup(name);
+      } },
       h("span", { class: "nav-chevron" }), name),
     h("div", { class: "nav-items hidden" },
       items.map(([id, label]) => h("button", { type: "button", class: "nav-item", "data-tab": id, onclick: () => selectTab(id) }, label)))));

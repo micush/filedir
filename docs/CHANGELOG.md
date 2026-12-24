@@ -1,5 +1,21 @@
 # Changelog
 
+## [v134] - 2026-12-24 — Ctrl-click a chevron: all of them
+
+### Added
+- Ctrl-click (⌘-click on a Mac) on a chevron opens or closes all of them: the headings of the sidebar, and the cards and lines of a page that
+  fold. The one clicked says which way. The sidebar then keeps all headings open from page to page, until a heading is clicked without Ctrl.
+- The arrows of the tree on the Files page do the same: every folder, level by level, at most 500 at one time (each level is read from the
+  server when it is opened). Ctrl-click a closed arrow again for the next 500.
+
+### Verified
+- `gofmt`, `go vet`, `go test -race -count=1 ./...`, `CGO_ENABLED=0` vet and tests; builds for linux/amd64, arm64, arm, 386 and riscv64
+  (cross-builds have no PAM; only the native amd64 build does). `node --check` and ESLint `no-undef` over the scripts.
+- In Chromium with the daemon running and a PAM sign-in: the sidebar, the cards of Configure ▸ Web GUI, and the tree with 1,200 folders (stops at 500).
+
+### Not verified
+- ⌘-click on a Mac; more than one node.
+
 ## [v133] - 2026-12-17 — BFD by address family, for BGP and OSPF
 
 ### Changed
