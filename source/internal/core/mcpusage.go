@@ -236,12 +236,15 @@ type mcpUseHour struct {
 	Bytes  int64 `json:"bytes"`
 }
 
-// Report adds the buckets of the last window up, by key, source address, tool and target, and by hour.
-func (u *McpUsage) Report(window time.Duration) map[string]any {
+// Report adds the buckets of the window up to a time (zero: now) up, by key, source address, tool and target, and by hour.
+func (u *McpUsage) Report(window time.Duration, to time.Time) map[string]any {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	now := u.now()
-	from := now.Add(-window).Truncate(time.Hour).Unix()
+	if to.IsZero() || to.After(now) {
+		to = now
+	}
+	from, last := to.Add(-window).Truncate(time.Hour).Unix(), to.Truncate(time.Hour).Unix()
 	tot := &McpUseSum{Name: "all"}
 	by := map[string]map[string]*McpUseSum{"key": {}, "source": {}, "tool": {}}
 	bump := func(dim, name string, v *mcpUseVal) {
@@ -252,12 +255,16 @@ func (u *McpUsage) Report(window time.Duration) map[string]any {
 		}
 		s.add(v)
 	}
+	oldest := int64(0) // the oldest hour kept: how far back the charts can be dragged
 	hours := map[int64]*mcpUseHour{}
-	for h := now.Truncate(time.Hour).Unix(); h >= from; h -= 3600 {
+	for h := last; h >= from; h -= 3600 {
 		hours[h] = &mcpUseHour{T: h}
 	}
 	for h, m := range u.Hours {
-		if h < from {
+		if len(m) > 0 && (oldest == 0 || h < oldest) {
+			oldest = h
+		}
+		if h < from || h > last {
 			continue
 		}
 		for k, v := range m {
@@ -285,7 +292,7 @@ func (u *McpUsage) Report(window time.Duration) map[string]any {
 		recent[len(u.recent)-1-i] = c // newest first
 	}
 	return map[string]any{
-		"window_hours": int(window / time.Hour), "now": now.Unix(), "totals": *tot,
+		"window_hours": int(window / time.Hour), "now": now.Unix(), "oldest": oldest, "totals": *tot,
 		"by_key": mcpSums(by["key"]), "by_source": mcpSums(by["source"]), "by_tool": mcpSums(by["tool"]),
 		"hours": hs, "recent": recent,
 		"note": "This node's calls only (the Node menu picks another). Counted from the hourly buckets kept for 8 days; the 200 newest calls are kept in memory and start again when the daemon restarts.",

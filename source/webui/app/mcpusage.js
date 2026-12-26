@@ -15,8 +15,9 @@ VIEWS.mcpusage = (() => {
   };
   const RANGES = [["1h", "Last Hour"], ["24h", "Last Day"], ["7d", "Last Week"]];
   const REFRESH_MS = 5000;
+  const SPAN = { "1h": 3600, "24h": 86400, "7d": 7 * 86400 };
   const kept = { win: "24h" };
-  let status, bar, tiles, charts, tables, recent, foot, rangeBtns, win = kept.win, seq = 0, lastAt = 0, last = "";
+  let status, bar, tiles, charts, tables, recent, foot, rangeBtns, win = kept.win, seq = 0, lastAt = 0, last = "", drag;
   const size = (n) => (n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : n < 1073741824 ? (n / 1048576).toFixed(1) + " MB" : (n / 1073741824).toFixed(2) + " GB");
   const at = (u) => (u ? new Date(u * 1000).toLocaleString() : "–");
   const num = (n) => n.toLocaleString();
@@ -40,14 +41,18 @@ VIEWS.mcpusage = (() => {
     const pw = W - L - R, ph = H - T - B, bw = pw / Math.max(1, n);
     const svg = sv("svg", { class: "qchart", viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": title });
     for (let g = 0; g <= 4; g++) svg.append(sv("line", { class: "qgrid", x1: L, x2: W - R, y1: T + ph - (ph * g) / 4, y2: T + ph - (ph * g) / 4 }));
+    const times = chartWindow(svg, 0, H - B, W, B);
+    svg.append(sv("rect", { class: "qhit", x: L, y: T, width: pw, height: ph }));
+    const lines = chartWindow(svg, L - 1, T - 3, pw + 2, ph + 6);   // what a drag moves
+    chartSpan(svg, n * 3600, pw);
     hours.forEach((x, i) => {
       const v = pick(x), hh = Math.round((v / max) * ph), eh = fail2 ? Math.round((fail2(x) / max) * ph) : 0;
-      svg.append(sv("g", {}, sv("title", {}, hm(x.t, true) + ": " + text(x)),
+      lines.append(sv("g", {}, sv("title", {}, hm(x.t, true) + ": " + text(x)),
         sv("rect", { class: "ubar " + cls, x: (L + i * bw + 0.5).toFixed(1), y: T + ph - hh, width: Math.max(1, bw - 1).toFixed(1), height: hh }),
         eh ? sv("rect", { class: "uerr t3", x: (L + i * bw + 0.5).toFixed(1), y: T + ph - eh, width: Math.max(1, bw - 1).toFixed(1), height: eh }) : null));
     });
-    svg.append(sv("text", { class: "qax", x: L, y: H - 8 }, hm(hours[0].t, n > 24)), sv("text", { class: "qax", x: W - R, y: H - 8, "text-anchor": "end" }, hm(hours[n - 1].t, n > 24)),
-      sv("text", { class: "qax", x: W - R, y: T + 10, "text-anchor": "end" }, "most " + max.toLocaleString()));
+    times.append(sv("text", { class: "qax", x: L, y: H - 8 }, hm(hours[0].t, n > 24 || !!drag.moved())), sv("text", { class: "qax", x: W - R, y: H - 8, "text-anchor": "end" }, hm(hours[n - 1].t, n > 24 || !!drag.moved())));
+    svg.append(sv("text", { class: "qax", x: W - R, y: T + 10, "text-anchor": "end" }, "most " + max.toLocaleString()));
     return h("div", { class: "card" }, h("header", { class: "bar" }, h("h2", {}, tc(title)), h("span", { class: "grow" }), csvButton(title, csv)), h("div", { class: "body" }, svg));
   }
   function draw(r) {
@@ -83,15 +88,18 @@ VIEWS.mcpusage = (() => {
   async function load() {
     const my = ++seq;
     try {
-      const r = await api("GET", "/api/mcpusage?window=" + win);   // the answer is the report itself, not wrapped in {ok, data}
+      const r = await api("GET", "/api/mcpusage?window=" + win + (drag.moved() ? "&to=" + drag.moved().to : ""));   // the answer is the report itself, not wrapped in {ok, data}
       if (my !== seq) return;
       lastAt = Date.now();
       clear(status);
+      if (!drag.draw()) return;   // not from under the pointer
+      drag.first(r.oldest);
       draw(r);
     } catch (e) { fail(status)(e); }
   }
   function setRange(id) {
     win = kept.win = id; last = "";
+    drag.reset();
     for (const [k, b] of rangeBtns) b.setAttribute("aria-pressed", k === id ? "true" : "false");
     load();
   }
@@ -100,11 +108,13 @@ VIEWS.mcpusage = (() => {
       last = ""; win = kept.win;
       status = h("div", { "aria-live": "polite" });
       rangeBtns = new Map(RANGES.map(([id, label]) => [id, h("button", { type: "button", class: "seg", "aria-pressed": id === win ? "true" : "false", onclick: () => setRange(id) }, label)]));
-      bar = h("div", { class: "toolbar qbar" }, h("span", { class: "segs", role: "group", "aria-label": "Time range" }, [...rangeBtns.values()]));
+      drag = dragRange({ secs: () => SPAN[win], load: () => { last = ""; load(); }, now: () => setRange(win) });
+      bar = h("div", { class: "toolbar qbar" }, h("span", { class: "segs", role: "group", "aria-label": "Time range" }, [...rangeBtns.values()]), drag.at);
       tiles = h("div", { class: "qtiles" }); charts = h("div", { class: "hostcharts" }); tables = h("div", { class: "hosttables" }); recent = h("div", {}); foot = h("p", { class: "hint" });
+      drag.attach(charts);
       main.append(status, bar, tiles, charts, tables, recent, foot);
       load();
     },
-    async poll() { if (Date.now() - lastAt >= REFRESH_MS) await load(); },
+    async poll() { if (!drag.hold() && Date.now() - lastAt >= REFRESH_MS) await load(); },
   };
 })();

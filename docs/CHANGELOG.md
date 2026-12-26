@@ -1,5 +1,28 @@
 # Changelog
 
+## [v135] - 2026-12-26 — Drag the charts back in time
+
+### Added
+- Drag a chart to the right to look further back, and to the left to come forward again. The range keeps its length and all charts of the page
+  move together; the dates and a **Now** link stand beside the range. It stops at now and at the oldest numbers kept, and stays where it was
+  left until Now or another range is picked. With Custom the two date fields move.
+- Monitor ▸ Node. `/api/host` answers with `oldest`, of any node when it is the cluster's.
+- Monitor ▸ MCP: the two charts, with the tiles and the tables. `GET /api/mcpusage?window=…&to=UNIX` is a window that ends then; the answer has
+  `oldest`. The hours are kept for 8 days.
+
+### Changed
+- Monitor ▸ Node shows at most two charts to a line.
+- Monitor ▸ Files ▸ traffic is not dragged: it already shows all it keeps (half an hour).
+
+### Verified
+- `gofmt`, `go vet`, `go test -race ./...`, `CGO_ENABLED=0` vet; builds for linux/amd64, arm64, arm, 386 and riscv64. `node --check` and ESLint
+  `no-undef` over the scripts.
+- In Chromium with the daemon running and a PAM sign-in, on a wide screen in the dark theme, with made-up history given to the page: each page
+  above dragged back, dragged forward to now, and brought back with Now.
+
+### Not verified
+- Touch screens; more than one node; weeks of real history.
+
 ## [v134] - 2026-12-24 — Ctrl-click a chevron: all of them
 
 ### Added

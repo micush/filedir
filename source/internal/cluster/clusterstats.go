@@ -281,6 +281,9 @@ func MergeHost(parts []clusterPart[core.HostResult], infos []core.ClusterNodeInf
 		if h.To > r.To {
 			r.To = h.To
 		}
+		if h.Oldest > 0 && (r.Oldest == 0 || h.Oldest < r.Oldest) {
+			r.Oldest = h.Oldest
+		}
 		if h.Since > r.Since {
 			r.Since = h.Since
 		}

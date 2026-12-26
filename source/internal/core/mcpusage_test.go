@@ -24,7 +24,7 @@ func TestMCPUsage(t *testing.T) {
 	rec(30*time.Hour, "claude", "10.0.0.5", "device_facts", "sw3", "ok", false)
 	rec(9*24*time.Hour, "old", "10.0.0.1", "get_log", "", "ok", false) // older than the 8 days kept
 
-	r := u.Report(24 * time.Hour)
+	r := u.Report(24*time.Hour, time.Time{})
 	tot := r["totals"].(McpUseSum)
 	if tot.Calls != 5 || tot.Errors != 1 || tot.Writes != 1 || tot.Refused != 1 || tot.Bytes != 500 || tot.AvgMs != 20 {
 		t.Errorf("totals %+v", tot)
@@ -33,7 +33,7 @@ func TestMCPUsage(t *testing.T) {
 	if len(keys) != 3 || keys[0].Name != "claude" && keys[0].Name != "bot" || keys[0].Calls != 2 {
 		t.Errorf("by key %+v", keys)
 	}
-	if r2 := u.Report(7 * 24 * time.Hour); r2["totals"].(McpUseSum).Calls != 6 {
+	if r2 := u.Report(7*24*time.Hour, time.Time{}); r2["totals"].(McpUseSum).Calls != 6 {
 		t.Errorf("7 days: %+v", r2["totals"])
 	}
 	if h := r["hours"].([]mcpUseHour); len(h) != 25 && len(h) != 24 || h[len(h)-1].Calls != 5 || h[len(h)-1].Bytes != 500 {
@@ -50,10 +50,14 @@ func TestMCPUsage(t *testing.T) {
 	}
 	u2 := NewMCPUsage(dir)
 	u2.now = u.now
-	if got := u2.Report(7 * 24 * time.Hour)["totals"].(McpUseSum); got.Calls != 6 || got.Writes != 1 {
+	if got := u2.Report(7*24*time.Hour, time.Time{})["totals"].(McpUseSum); got.Calls != 6 || got.Writes != 1 {
 		t.Errorf("after a restart %+v", got)
 	}
-	if len(u2.Report(time.Hour)["recent"].([]McpUseCall)) != 0 {
+	// a window that ended before now: the hours after it are left out, and it says how far back there is anything
+	if r := u2.Report(24*time.Hour, u2.now().Add(-20*24*time.Hour)); r["totals"].(McpUseSum).Calls != 0 || r["oldest"].(int64) == 0 {
+		t.Fatalf("a window in the past: %+v", r)
+	}
+	if len(u2.Report(time.Hour, time.Time{})["recent"].([]McpUseCall)) != 0 {
 		t.Error("recent calls are not kept across a restart")
 	}
 }

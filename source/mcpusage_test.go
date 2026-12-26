@@ -12,7 +12,7 @@ func TestMCPUsageEndToEnd(t *testing.T) {
 	e, post := mcpEnv(t, "127.0.0.0/8")
 	post(mcpCall("list_nodes", `{}`))
 	post(mcpCall("files_status", `{}`))
-	r := e.ws.Usage.Report(time.Hour)
+	r := e.ws.Usage.Report(time.Hour, time.Time{})
 	tot := r["totals"].(core.McpUseSum)
 	if tot.Calls != 2 || tot.Refused != 0 {
 		t.Fatalf("totals %+v", tot)

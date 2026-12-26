@@ -16,7 +16,7 @@ func TestMCPUsageCapAndNil(t *testing.T) {
 	if n := len(u.Hours[now.Truncate(time.Hour).Unix()]); n > core.McpUsageRows+1 {
 		t.Errorf("%d rows in a bucket", n)
 	}
-	if u.Report(time.Hour)["totals"].(core.McpUseSum).Calls != int64(core.McpUsageRows+50) {
+	if u.Report(time.Hour, time.Time{})["totals"].(core.McpUseSum).Calls != int64(core.McpUsageRows+50) {
 		t.Error("a call was lost over the cap")
 	}
 	var nilU *core.McpUsage
