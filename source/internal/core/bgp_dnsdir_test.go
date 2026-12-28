@@ -48,7 +48,7 @@ func TestBGPApplyLeavesFRRAloneWithDnsdir(t *testing.T) {
 
 	withDnsdir(t)
 	for _, enabled := range []bool{true, false} {
-		if r := m.ApplyNow(bgpDC(enabled)); !r.OK || !strings.Contains(r.Detail, "AnyName") {
+		if r := m.ApplyNow(bgpDC(enabled)); !r.OK || !strings.Contains(r.Detail, "DNSDirector") {
 			t.Fatalf("enabled=%v: %+v", enabled, r)
 		}
 	}

@@ -1,5 +1,27 @@
 # Changelog
 
+## [v138] - 2026-12-28 — Product names, the short ones
+
+### Changed
+- The short names of DNSDirector, NTPDirector and NetworkDirector, and those written with a space, are gone too: every text says the one name.
+
+### Added
+- The sign-in window shakes when the name or the password is wrong, but not where the system asks for less motion.
+
+### Verified
+- `gofmt`, `go vet`, `go test ./...`, builds for linux/amd64, arm64, arm, 386 and riscv64, `node --check`, and the sign-in page in Chrome.
+
+## [v137] - 2026-12-28 — Product names
+
+### Changed
+- The products are called **DNSDirector**, **NTPDirector** and **NetworkDirector** everywhere, not by their longer names, older entries here included.
+
+### Removed
+- The line *Sign in with your system account* on the sign-in page.
+
+### Verified
+- `gofmt`, `go vet`, `go test ./...`, builds for linux/amd64, arm64, arm, 386 and riscv64, `node --check`, and the sign-in page in Chrome.
+
 ## [v136] - 2026-12-27 — No secrets in the change summaries
 
 ### Fixed
@@ -201,10 +223,10 @@ Not verified: the other ported pages were not screenshotted; a live node; the ri
 ### Not verified
 - The Anycast page in a browser. The boxes are plain password inputs now, which the GUI-wide eye decorates on every other page.
 
-## [v122] - 2026-11-28 — help text left from NTP Director
+## [v122] - 2026-11-28 — help text left from NTPDirector
 
 ### Fixed
-- **Help text left from NTP Director:**
+- **Help text left from NTPDirector:**
   - Monitor ▸ Gateways said each node answers "NTP" on the address. It now says the node's MCP and web listener does, which is what the Service column shows.
   - The certificate help said the certificate is used for NTS (Configure ▸ NTP ▸ Security), a page FileDirector does not have. It now says the certificate is used on every gateway address, by MCP and the files site.
 - In `internal/cluster/clusternet.go`, a variable named `ntpUp` (from the same fork) is now `serviceUp`. Nothing behaves differently.

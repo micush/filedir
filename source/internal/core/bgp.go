@@ -155,16 +155,16 @@ func (b *BFDSetting) validateBFD() error {
 // Configured reports whether an AS number is set (the prerequisite for everything else).
 func (b *BGPConfig) Configured() bool { return b != nil && b.ASN != 0 }
 
-// Active reports whether BGP runs on this node: an AS number is set, BGP is not disabled and the Anyname DNS Director
+// Active reports whether BGP runs on this node: an AS number is set, BGP is not disabled and the DNSDirector
 // is not installed on the host (see bgpBlocked).
 func (b *BGPConfig) Active() bool { return b.Configured() && !b.Disabled && BgpBlocked() == "" }
 
-// The Anyname DNS Director (dnsdir) manages /etc/frr/frr.conf in the same way, so the two cannot both do BGP on one
+// The DNSDirector (dnsdir) manages /etc/frr/frr.conf in the same way, so the two cannot both do BGP on one
 // host: each would rewrite the other's file.  When dnsdir is installed here, filedir leaves FRR alone entirely: BGP
 // is off, it cannot be set up or enabled, and settings already in the config are kept but have no effect.  The
 // anycast addresses themselves still work (they are only addresses on lo without BGP).  The check is made each time,
 // so removing dnsdir lifts the block without a restart.
-const bgpBlockedMsg = "the AnyName DNS Director is installed on this host and manages FRR; BGP is not available in filedir"
+const bgpBlockedMsg = "the DNSDirector is installed on this host and manages FRR; BGP is not available in filedir"
 
 // bgpBlocked returns why BGP is unavailable on this host, or "" when it is not.
 func BgpBlocked() string {
@@ -502,7 +502,7 @@ func (b *BGPManager) ApplyNow(dc *DaemonConfig) *BGPApplied {
 	}
 	if why := BgpBlocked(); why != "" {
 		// frr.conf, daemons and the marker are not touched: they may belong to dnsdir now
-		return res(true, "BGP and OSPF are off: AnyName is installed on this host")
+		return res(true, "BGP and OSPF are off: DNSDirector is installed on this host")
 	}
 	bgpOn, ospfOn := dc.BGP.Active(), dc.OSPF.Active()
 	enabled := bgpOn || ospfOn

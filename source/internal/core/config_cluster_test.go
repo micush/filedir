@@ -23,7 +23,7 @@ func TestClusterOptionsAreAlwaysOn(t *testing.T) {
 	}
 }
 
-// A configuration that still has the NTP Director's ntp block is refused, so its settings are never dropped in silence.
+// A configuration that still has the NTPDirector's ntp block is refused, so its settings are never dropped in silence.
 func TestNTPBlockRefused(t *testing.T) {
 	var dc DaemonConfig
 	err := dc.UnmarshalJSON([]byte(`{"groups":[],"ntp":{"mcp_acl":["10.0.0.1"]}}`))

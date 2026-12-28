@@ -9,7 +9,7 @@ import (
 	"sync"
 )
 
-// The Anyname DNS Director (dnsdir) can live on the same host.  The two products cannot share BGP (each owns
+// The DNSDirector (dnsdir) can live on the same host.  The two products cannot share BGP (each owns
 // /etc/frr/frr.conf, see bgp.go), so while dnsdir is installed filedir does no BGP of its own; instead a gateway may
 // answer on chosen addresses of dnsdir: anycast addresses it holds on lo and announces, or the shared address of one of its
 // gateways (GroupConfig.DNSDirVIPs).  filedir only listens on them: it never adds or removes them and never announces them.
@@ -167,4 +167,4 @@ func DnsdirInfo() DNSDirInfo { return DNSDirInfo{Present: dnsdirPresent(), Offer
 
 type errDNSDir string
 
-func (e errDNSDir) Error() string { return "AnyName address: " + string(e) }
+func (e errDNSDir) Error() string { return "DNSDirector address: " + string(e) }

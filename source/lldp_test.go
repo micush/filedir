@@ -63,7 +63,7 @@ func TestLLDPStatusAndText(t *testing.T) {
 		t.Fatalf("text:\n%s", txt)
 	}
 	f.deferred = true
-	if st := core.LldpStatus(true); st.ManagedBy != "dnsdir" || !strings.Contains(lldpStatusText(st), "AnyName") {
+	if st := core.LldpStatus(true); st.ManagedBy != "dnsdir" || !strings.Contains(lldpStatusText(st), "DNSDirector") {
 		t.Fatalf("deferred: %+v\n%s", st, lldpStatusText(st))
 	}
 	f.deferred = false

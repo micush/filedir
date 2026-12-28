@@ -691,7 +691,7 @@ func (dc *DaemonConfig) UnmarshalJSON(b []byte) error {
 		NTP    json.RawMessage `json:"ntp"`
 	}
 	_ = json.Unmarshal(b, &probe)
-	// the ntp block of an NTP Director configuration is gone; its shared settings are under "settings" now.  Refused, not
+	// the ntp block of an NTPDirector configuration is gone; its shared settings are under "settings" now.  Refused, not
 	// ignored, so a file or a page that still writes it cannot drop the settings by saving without them
 	if len(probe.NTP) > 0 && string(probe.NTP) != "null" {
 		return errors.New(`the "ntp" block is not used any more: the shared settings (access lists, SNMP, alerts, backups, schedule) go under "settings"`)

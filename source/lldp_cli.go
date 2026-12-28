@@ -74,9 +74,9 @@ func lldpStateWords(st core.LLDPStatus) string {
 	case !st.Installed:
 		return "not installed (install the lldpd package; on RHEL, Rocky and Alma it is in EPEL)"
 	case st.Deferred && st.Running:
-		return "running, managed by AnyName (dnsdir) on this host"
+		return "running, managed by DNSDirector (dnsdir) on this host"
 	case st.Deferred:
-		return "stopped; AnyName (dnsdir) is installed here and decides (LLDP is switched there)"
+		return "stopped; DNSDirector (dnsdir) is installed here and decides (LLDP is switched there)"
 	case st.Running:
 		return "running"
 	case st.Enabled:

@@ -194,9 +194,9 @@ func (a *anycastSet) stepExternal(addr string, healthy bool, offered, shared map
 	why := ""
 	switch {
 	case !dnsdirPresent():
-		why = "AnyName is not installed"
+		why = "DNSDirector is not installed"
 	case !offered[addr]:
-		why = "AnyName does not announce this address"
+		why = "DNSDirector does not announce this address"
 	}
 	if anycastReg.claims[addr] == nil {
 		anycastReg.claims[addr] = map[int]*anycastClaim{}
@@ -213,9 +213,9 @@ func (a *anycastSet) stepExternal(addr string, healthy bool, offered, shared map
 	case !healthy:
 		why = a.unhealthyWhy()
 	case shared[addr] && !addrOnHostFn(addr):
-		why = "AnyName does not serve this gateway address on this node right now"
+		why = "DNSDirector does not serve this gateway address on this node right now"
 	case !shared[addr] && !addrOnLoFn(addr):
-		why = "AnyName is not announcing it right now"
+		why = "DNSDirector is not announcing it right now"
 	}
 	a.reason[addr] = why
 }

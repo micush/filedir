@@ -141,7 +141,7 @@ VIEWS.anycast = (() => {
     cfg = st.config;
     if (st.blocked) {
       clear(nbrs);
-      clear(settings).append(section("BGP", h("div", { class: "muted" }, "BGP is unavailable: AnyName is installed on this host.")));
+      clear(settings).append(section("BGP", h("div", { class: "muted" }, "BGP is unavailable: DNSDirector is installed on this host.")));
       return;
     }
     drawSettings(); drawNeighbors();

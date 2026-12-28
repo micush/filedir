@@ -29,7 +29,7 @@ func TestBGPCannotBeSetOrEnabledWithDnsdir(t *testing.T) {
 	}
 	withDnsdir(t)
 
-	if r := e.do("PUT", "/api/bgp", set, withAuth(e, true)); r.code == 200 || !strings.Contains(string(r.raw), "AnyName") {
+	if r := e.do("PUT", "/api/bgp", set, withAuth(e, true)); r.code == 200 || !strings.Contains(string(r.raw), "DNSDirector") {
 		t.Fatalf("settings accepted with dnsdir installed: %d %s", r.code, r.raw)
 	}
 	if r := e.do("PUT", "/api/bgp", core.BGPConfig{ASN: 64513}, withAuth(e, true)); r.code == 200 {
@@ -39,7 +39,7 @@ func TestBGPCannotBeSetOrEnabledWithDnsdir(t *testing.T) {
 	if r := e.do("POST", "/api/bgp/operate", core.BGPOperateArgs{Enabled: false}, withAuth(e, true)); r.code != 200 {
 		t.Fatalf("disable: %d %s", r.code, r.raw)
 	}
-	if r := e.do("POST", "/api/bgp/operate", core.BGPOperateArgs{Enabled: true}, withAuth(e, true)); r.code == 200 || !strings.Contains(string(r.raw), "AnyName") {
+	if r := e.do("POST", "/api/bgp/operate", core.BGPOperateArgs{Enabled: true}, withAuth(e, true)); r.code == 200 || !strings.Contains(string(r.raw), "DNSDirector") {
 		t.Fatalf("enable accepted: %d %s", r.code, r.raw)
 	}
 	r := e.do("GET", "/api/bgp", nil, withAuth(e, false))
