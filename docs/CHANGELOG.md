@@ -1,5 +1,13 @@
 # Changelog
 
+## [v139] - 2026-12-28 — Login failed
+
+### Changed
+- A refused sign-in says **Login failed** and no more. The reason is in the log, as before.
+
+### Verified
+- `gofmt`, `go vet`, the tests of the main package and of the web server, builds for linux/amd64, arm64, arm, 386 and riscv64.
+
 ## [v138] - 2026-12-28 — Product names, the short ones
 
 ### Changed
