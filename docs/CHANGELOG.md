@@ -1,5 +1,13 @@
 # Changelog
 
+## [v140] - 2026-12-28 — Where the sign-in page says it failed
+
+### Changed
+- *Login failed*, and what else the sign-in page has to say, is under the box and not in it. The box does not move when it comes.
+
+### Verified
+- `gofmt`, `go vet`, the tests of the main package and of the web server, builds for linux/amd64, arm64, arm, 386 and riscv64, `node --check`, and the sign-in page in Chrome.
+
 ## [v139] - 2026-12-28 — Login failed
 
 ### Changed
