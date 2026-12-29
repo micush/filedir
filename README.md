@@ -6,6 +6,28 @@ It is a single Go program that uses nothing outside the standard library. It sha
 
 ![The Files page](snaps/files.png)
 
+## Contents
+
+- [Features](#features)
+- [What you get](#what-you-get)
+- [Status](#status)
+- [Ports](#ports)
+- [How it works](#how-it-works)
+- [Install, upgrade, uninstall](#install-upgrade-uninstall)
+- [Connecting an assistant](#connecting-an-assistant)
+- [MCP tools](#mcp-tools)
+- [Security](#security)
+- [MCP usage](#mcp-usage)
+- [Privacy levels](#privacy-levels)
+- [Clustering](#clustering)
+- [Anycast addresses, BGP and OSPF](#anycast-addresses-bgp-and-ospf)
+- [Neighbor discovery (LLDP)](#neighbor-discovery-lldp)
+- [File distribution](#file-distribution)
+- [DNS registration](#dns-registration)
+- [Configuration file](#configuration-file)
+- [Build from source](#build-from-source)
+- [License](#license)
+
 ## Features
 
 ### Keeping folders the same
@@ -112,27 +134,6 @@ Properties gives a file and a folder the same facts. For a folder, the size is e
 The pictures in this README come from the GUI running against made-up data, so the names and numbers in them are examples.
 
 Several nodes can share a gateway VIP (see below), and you can manage the whole cluster from any node, in the GUI or on the command line.
-
-## Contents
-
-- [Features](#features)
-- [Status](#status)
-- [Ports](#ports)
-- [How it works](#how-it-works)
-- [Install, upgrade, uninstall](#install-upgrade-uninstall)
-- [Connecting an assistant](#connecting-an-assistant)
-- [MCP tools](#mcp-tools)
-- [Security](#security)
-- [MCP usage](#mcp-usage)
-- [Privacy levels](#privacy-levels)
-- [Clustering](#clustering)
-- [Anycast addresses, BGP and OSPF](#anycast-addresses-bgp-and-ospf)
-- [Neighbor discovery (LLDP)](#neighbor-discovery-lldp)
-- [File distribution](#file-distribution)
-- [DNS registration](#dns-registration)
-- [Configuration file](#configuration-file)
-- [Build from source](#build-from-source)
-- [License](#license)
 
 ## Status
 
