@@ -1,5 +1,21 @@
 # Changelog
 
+## [v143] - 2026-12-29 — An alert rule that never fired is gone
+
+### Removed
+- The alert rule *Log pattern matched*. It came from LogDirector, and nothing here ever raised it. Configure ▸ Alerts never showed it; it was only in the list of rules the API gives. A configuration that has a setting of the rule still loads; the setting is ignored.
+
+### Verified
+- `gofmt`, `go vet`, `go test ./...` with a new test for a configuration that has a setting of the rule, and builds for linux/amd64, arm64, arm, 386 and riscv64.
+
+## [v142] - 2026-12-29 — A list of the features in the README
+
+### Added
+- README: a **Features** section near the top, with everything FileDirector does in short lines, grouped, with links to the details.
+
+### Verified
+- The features against the program's menus, settings, alert rules, MCP tools and help; every link inside the README; `gofmt`, `go vet`, `go test ./...` and the builds for linux/amd64 and arm64. No code changed.
+
 ## [v141] - 2026-12-28 — The sign-in box shakes everywhere
 
 ### Fixed

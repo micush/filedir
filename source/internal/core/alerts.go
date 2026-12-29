@@ -126,6 +126,9 @@ func (c *AlertsConfig) Validate() error {
 	}
 	for id, r := range c.Rules {
 		def, ok := AlertDefByID(id)
+		if !ok && id == "log_pattern" {
+			continue // a rule that nothing raised, taken out; a saved setting of it must not keep the configuration from loading
+		}
 		if !ok {
 			return fmt.Errorf("alerts: there is no rule %q", id)
 		}
