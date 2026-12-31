@@ -2,6 +2,7 @@ package web
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -17,7 +18,20 @@ import (
 	"filedir/internal/files"
 )
 
+// davCheck is one check of a name and password, shared by every request that arrives with them while it runs.
+type davCheck struct {
+	done       chan struct{} // closed when the fields below are set
+	code       int           // 0: signed in
+	msg        string
+	retryAfter int // seconds; 0: no Retry-After header
+	ro         bool
+}
+
 // davAuth asks for and checks the Basic sign-in.  When it returns false the answer has been sent.
+//
+// A client sends many requests at once, all with the same password.  When the remembered sign-in has run out, only
+// the first of them checks it; the others wait for that answer.  If each took a reservation of its own, they would
+// use up the allowance of failed logins between them and be refused although the password is right.
 func (w *WebServer) davAuth(rw http.ResponseWriter, r *http.Request) (user string, ro, ok bool) {
 	ask := func() {
 		rw.Header().Set("WWW-Authenticate", `Basic realm="FileDirector", charset="UTF-8"`)
@@ -32,20 +46,70 @@ func (w *WebServer) davAuth(rw http.ResponseWriter, r *http.Request) (user strin
 		return user, cr.Ro, true
 	}
 	ip := core.ClientIP(r)
+	// by address too: an answer about one address's lockout must not be given to another
+	key := sha256.Sum256([]byte(ip + "\x00" + user + "\x00" + pass))
+	w.davMu.Lock()
+	c := w.davChecks[key]
+	first := c == nil
+	if first {
+		// until the check says otherwise: what the others are told if it does not finish
+		c = &davCheck{done: make(chan struct{}), code: http.StatusServiceUnavailable, msg: "the sign-in could not be checked", retryAfter: 2}
+		if w.davChecks == nil {
+			w.davChecks = map[[32]byte]*davCheck{}
+		}
+		w.davChecks[key] = c
+	}
+	w.davMu.Unlock()
+	if first {
+		func() {
+			defer func() {
+				w.davMu.Lock()
+				delete(w.davChecks, key)
+				w.davMu.Unlock()
+				close(c.done)
+			}()
+			w.davVerify(c, ip, user, pass)
+		}()
+	} else {
+		select {
+		case <-c.done:
+		case <-r.Context().Done():
+			return "", false, false
+		}
+	}
+	if c.code == 0 {
+		return user, c.ro, true
+	}
+	if c.retryAfter > 0 {
+		rw.Header().Set("Retry-After", strconv.Itoa(c.retryAfter))
+	}
+	if c.code == http.StatusUnauthorized {
+		ask()
+	} else {
+		http.Error(rw, c.msg, c.code)
+	}
+	return "", false, false
+}
+
+// davVerify checks a name and password under the sign-in page's lockout, and sets the answer in c.
+func (w *WebServer) davVerify(c *davCheck, ip, user, pass string) {
+	// a check that ended between the caller's look and now has already remembered it
+	if cr, good, _ := w.dav.Get(user, pass); good {
+		c.code, c.retryAfter, c.ro = 0, 0, cr.Ro
+		return
+	}
 	keys := LoginKeys(ip, user)
 	select {
 	case w.LoginQ <- struct{}{}:
 		defer func() { <-w.LoginQ }()
 	default:
-		rw.Header().Set("Retry-After", "2")
-		http.Error(rw, "too many sign-ins at once", http.StatusServiceUnavailable)
-		return "", false, false
+		c.code, c.msg, c.retryAfter = http.StatusServiceUnavailable, "too many sign-ins at once", 2
+		return
 	}
 	if wait, ok := w.Reserve(keys...); !ok {
 		w.logLockedOut(ip, user, wait)
-		rw.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
-		http.Error(rw, "too many failed sign-ins; wait", http.StatusTooManyRequests)
-		return "", false, false
+		c.code, c.msg, c.retryAfter = http.StatusTooManyRequests, "too many failed sign-ins; wait", int(wait.Seconds())+1
+		return
 	}
 	readOnly, _, reason := w.verifyCreds(core.SiteFiles, user, pass, w.Policy.Load())
 	if reason != "" {
@@ -54,12 +118,11 @@ func (w *WebServer) davAuth(rw http.ResponseWriter, r *http.Request) (user strin
 		time.Sleep(FailDelay)
 		if lockedFor > 0 {
 			core.Warnf("web: locking out %q from %s for %s after repeated failed logins", user, ip, lockedFor.Round(time.Second))
-			rw.Header().Set("Retry-After", strconv.Itoa(int(lockedFor.Seconds())+1))
-			http.Error(rw, "too many failed sign-ins; wait", http.StatusTooManyRequests)
-			return "", false, false
+			c.code, c.msg, c.retryAfter = http.StatusTooManyRequests, "too many failed sign-ins; wait", int(lockedFor.Seconds())+1
+			return
 		}
-		ask()
-		return "", false, false
+		c.code, c.retryAfter = http.StatusUnauthorized, 0
+		return
 	}
 	w.Release(false, keys...)
 	w.clearFailures(keys...)
@@ -67,7 +130,7 @@ func (w *WebServer) davAuth(rw http.ResponseWriter, r *http.Request) (user strin
 		core.Infof("web: login: %q signed in to WebDAV from %s (%s)", user, ip, AccessWord(readOnly))
 	}
 	w.dav.Put(user, pass, readOnly)
-	return user, readOnly, true
+	c.code, c.retryAfter, c.ro = 0, 0, readOnly
 }
 
 func (w *WebServer) handleDAV(rw http.ResponseWriter, r *http.Request) {

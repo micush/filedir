@@ -107,8 +107,10 @@ type WebServer struct {
 	Auth     Authenticator     `json:"-"`
 	Certs    *core.CertManager `json:"-"`
 
-	Policy atomic.Pointer[core.WebConfig] `json:"-"` // live: group, pam_service, session idle
-	dav    files.DavCreds                 // WebDAV sign-ins that were good a moment ago
+	Policy    atomic.Pointer[core.WebConfig] `json:"-"` // live: group, pam_service, session idle
+	dav       files.DavCreds                 // WebDAV sign-ins that were good a moment ago
+	davMu     sync.Mutex
+	davChecks map[[32]byte]*davCheck // the WebDAV password checks under way (davAuth)
 
 	Mu       sync.Mutex               `json:"-"`
 	Sessions map[string]*core.Session `json:"-"` // by sessKey(cookie)

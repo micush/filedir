@@ -1,5 +1,20 @@
 # Changelog
 
+## [v145] - 2026-12-30 — Parallel WebDAV sign-ins are no longer refused
+
+### Fixed
+- A WebDAV client that sent several requests at once could be refused with 429 although its password was right. A good sign-in is remembered for a minute; after that each request reserved a login attempt of its own, and the reservations under way reached the limit of failed logins (3 by default). Requests with the same address, name and password now share one check. The same wrong password sent many times at once counts as one failed login.
+
+### Verified
+- New tests (`fd_webdav_burst_test.go`): 12 requests at once with the right and with a wrong password. Both fail on v144.
+- `gofmt`, `go vet` with cgo off for linux/amd64, `go test -race ./...` on linux/arm64 and `go test ./...` with cgo off, except `filesync/blake3`, and builds for linux/amd64, arm64, arm, 386 and riscv64. `node --check`.
+- Real PAM on linux/arm64: WebDAV requests in parallel (member, person outside the group, wrong password) through a test server, and the sign-in of the management GUI on a running daemon (member, wrong password, outside the group, root).
+
+### Not verified
+- The tests of `filesync/blake3` do not build on arm64, in v144 too, so they were not run; the sandbox is not amd64.
+- The files site on a gateway address of a running daemon, and Dolphin, WordCraft or another real client.
+- Several different people behind one address who sign in at the same moment can still reach the limit.
+
 ## [v144] - 2026-12-29 — Contents first in the README
 
 ### Changed
