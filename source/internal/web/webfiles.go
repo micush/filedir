@@ -132,6 +132,7 @@ func (w *WebServer) FilesSiteHandler() http.Handler {
 	mux.Handle("POST /api/files/copy/cancel", authed(w.handleFilesCopyCancel))
 	mux.Handle("POST /api/files/rename", authed(w.handleFilesRename))
 	mux.Handle("POST /api/files/delete", authed(w.handleFilesDelete))
+	w.syncRoutes(mux, on)
 	return secure(mux)
 }
 

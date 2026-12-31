@@ -1,0 +1,49 @@
+# Sync API
+
+For a program that keeps a folder on a person's computer the same as a filedir folder. It is served by the files site (the gateway addresses, HTTPS). There is no client yet.
+
+## Signing in
+
+`POST /api/sync/token` with `{"username", "password", "device"}` answers `{"data": {"token", "user", "read_only"}}`. Send the token as `Authorization: Bearer <token>` from then on and do not keep the password. When an answer has an `X-Filedir-Token` header, keep that token instead of the old one. `401` means sign in again.
+
+The same accounts and groups as the Files page; no SSO. A directory (LDAP) account needs the directory to have a service account. A token ends:
+
+- after 90 days without use;
+- at `POST /api/sync/signout`;
+- when the account's password is changed or the account is deleted under Users;
+- for an account of the host: when it is locked, expired, or its password was changed on a later day than the sign-in (by any tool);
+- within a minute of the account leaving the files groups.
+
+A password changed only in a directory does not end it.
+
+## Revision
+
+A file is known by its revision, made from its content: SHA-256 over the size (8 bytes, big-endian) followed by the block hashes, in hex. Blocks are those of `filesync.HashBlocks`. A folder's revision is `dir`, nothing there is the empty string.
+
+## Reading
+
+| Call | Answer |
+|---|---|
+| `GET /api/sync/folders` | the folders, their ignore patterns and size limits, and whether this account is read-only |
+| `GET /api/sync/changes?folder=&cursor=&path=&limit=` | `entries`, `cursor`, `more`, `reset`. No cursor: everything. `path` (repeatable) keeps only those subfolders. Gzip when asked for |
+| `GET /api/sync/blocks?folder=&path=` | `rev`, `size`, `blocks` (offset, size, hash) |
+| `GET /api/sync/file?folder=&path=` | the file. `Range` fetches a part; with `If-Match: "<rev>"` a changed file answers `412` |
+
+Keep the cursor only after the entries of that answer are applied. A cursor belongs to one node: another node, a rebuilt index or a cursor too old answers `reset: true` with everything. After a reset, delete only what an entry says is `deleted`: a node that is still catching up lacks files. When the selection of subfolders grows, start without a cursor.
+
+## Writing
+
+Every write names what the client last saw (`base`). If the server has something else, the answer is `409` with `rev`, and nothing is changed.
+
+| Call | Body |
+|---|---|
+| `POST /api/sync/upload/begin` | `{folder, path, size, base, rev}`: `rev` of what is being sent. Answers `id` and `offset`, or `done` when it is there already |
+| `POST /api/sync/upload/chunk?id=&offset=` | the next bytes |
+| `POST /api/sync/upload/finish` | `{id}`. `409` with `offset`: not all here; `409` with `rev`: changed on the server; `422`: what arrived is not `rev` |
+| `POST /api/sync/mkdir` | `{folder, path}` |
+| `POST /api/sync/delete` | `{folder, path, base}`. A folder (`base: "dir"`) only when nothing synced is left in it |
+| `POST /api/sync/rename` | `{folder, from, to, base}`; `to` must be free |
+
+Any of these may be sent again when its answer was lost. An upload is taken up by calling `begin` again with the same body: `offset` says where to go on. Uploads are held by one node; on another the upload starts over. What is replaced or deleted goes to the folder's trash. Ignored names are refused.
+
+On `429` or `503` wait as `Retry-After` says.

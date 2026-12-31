@@ -1,5 +1,26 @@
 # Changelog
 
+## [v147] - 2026-12-31 — Sync API for a desktop client (server side)
+
+### Added
+- `/api/sync/` on the files site: sign in with name and password and get a token; list folders; a change feed with a cursor, paged and compressed; block lists and resumable downloads; resumable uploads, delete, rename and new folder that happen only if the server's copy is still the one the client last saw, and can be sent again when an answer was lost. Described in `docs/SYNC-API.md`. There is no client program yet.
+- A sign-in ends after 90 days unused, at sign-out, and when the account is changed or removed under Users (on every node; `sync-revoked.json` in the state directory).
+
+### Changed
+- A file put in place by an upload, WebDAV or another node now waits for a write on a condition that is under way, so the two cannot interleave.
+
+### Verified
+- gofmt, build and `go vet`; `go test -race -count=1 ./...` and the tests with `CGO_ENABLED=0` (except `filesync/blake3`, below); the soak's default seeds 1 to 12 converge.
+- New tests of the API: paging, subfolders, partial downloads, refused and repeated writes, edits made on the server while an upload was under way, read-only accounts, sign-out and account change.
+- On a test server with PAM: a member signed in and uploaded; a user outside the group, a wrong password and root were refused; the token stopped working after the account change.
+- Cross-built for amd64, arm64, arm, 386 and riscv64; `node --check` on the web GUI scripts.
+
+### Not verified
+- No client has used the API yet, and it was not tried over a poor link.
+- Two running daemons were not used: the exchange of ended sign-ins between nodes was tested with a stand-in, and nothing was tried on a gateway address.
+- Directory (LDAP) accounts were not tried with the sync API.
+- The `filesync/blake3` tests do not build on arm64, where this was tested (the same before this change); they were not run.
+
 ## [v146] - 2026-12-30 — Saving over WebDAV through an ignored temporary file
 
 ### Fixed

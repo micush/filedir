@@ -39,10 +39,13 @@ type SessMsg struct {
 	Op  string      `json:"op"` // put, del or get
 	Rec *SessionRec `json:"rec,omitempty"`
 	Key string      `json:"key,omitempty"`
+	// Revoked: sync sign-ins taken back (syncrevoke.go), with op "revoked"
+	Revoked map[string]int64 `json:"revoked,omitempty"`
 }
 
 type sessReply struct {
-	Rec *SessionRec `json:"rec,omitempty"`
+	Rec     *SessionRec      `json:"rec,omitempty"`
+	Revoked map[string]int64 `json:"revoked,omitempty"`
 }
 
 // clusterShare is the real thing: the members of the management cluster.
@@ -245,6 +248,8 @@ func (w *WebServer) installSession(r SessionRec) bool {
 // sessionFromPeer answers another node's message.
 func (w *WebServer) SessionFromPeer(m SessMsg) sessReply {
 	switch m.Op {
+	case "revoked":
+		return sessReply{Revoked: w.syncRev.merge(w.StateDir, m.Revoked)}
 	case "put":
 		if m.Rec != nil && w.installSession(*m.Rec) {
 			w.SaveSessions()

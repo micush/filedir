@@ -109,6 +109,8 @@ type WebServer struct {
 
 	Policy    atomic.Pointer[core.WebConfig] `json:"-"` // live: group, pam_service, session idle
 	dav       files.DavCreds                 // WebDAV sign-ins that were good a moment ago
+	syncRev   syncRevoked                    // sync sign-ins taken back (syncrevoke.go)
+	syncSeen  syncAccess                     // what a sync user may do, as last looked up (sync.go)
 	davMu     sync.Mutex
 	davChecks map[[32]byte]*davCheck // the WebDAV password checks under way (davAuth)
 
@@ -187,7 +189,7 @@ func NewWebServer(mg WebHost, status StatusHost, auth Authenticator) *WebServer 
 	w.StateDir = mg.StateDir()
 	w.Usage = core.NewMCPUsage(w.StateDir)
 	w.loadSessions()
-	mg.AttachWeb(w, w.endSessionsFor)
+	mg.AttachWeb(w, w.EndSessionsFor)
 	return w
 }
 
@@ -209,8 +211,9 @@ func (w *WebServer) serveMCP(rw http.ResponseWriter, r *http.Request) {
 	(*h)(rw, r)
 }
 
-// endSessionsFor ends every session of user on this node.
-func (w *WebServer) endSessionsFor(user string) {
+// EndSessionsFor ends every session of user on this node.
+func (w *WebServer) EndSessionsFor(user string) {
+	w.revokeSync("u:" + user) // the sync sign-ins of this account end too, on every node
 	n := 0
 	w.Mu.Lock()
 	for k, s := range w.Sessions {

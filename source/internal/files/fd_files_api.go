@@ -60,6 +60,7 @@ type FdUpload struct {
 	Last                   time.Time `json:"-"`
 	Done                   bool      `json:"-"` // finished: asking again gets the same answer
 	N                      int64     `json:"-"`
+	Key, Base, Want, Rev   string    `json:"-"` // the sync client's uploads (internal/web/sync.go)
 }
 
 var (
@@ -72,7 +73,11 @@ func FdUpExpire() { // the caller holds fdUpMu
 	for id, u := range FdUps {
 		if time.Since(u.Last) > 48*time.Hour || (u.Done && time.Since(u.Last) > 10*time.Minute) {
 			delete(FdUps, id)
-			delete(FdUpKey, u.User+"|"+u.Folder+"|"+u.Path+"|"+strconv.FormatInt(u.Size, 10))
+			if u.Key != "" {
+				delete(FdUpKey, u.Key)
+			} else {
+				delete(FdUpKey, u.User+"|"+u.Folder+"|"+u.Path+"|"+strconv.FormatInt(u.Size, 10))
+			}
 		}
 	}
 }

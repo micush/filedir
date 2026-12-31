@@ -48,6 +48,7 @@ type Folder struct {
 	root   string
 	ix     *index
 	op     sync.Mutex // one scan, sync or maintenance at a time
+	wmu    sync.Mutex // held while a file is put in place, so that a write on a condition (syncapi.go) is one step
 	hook   func(stage string) error
 	hookMu sync.Mutex
 	flyMu  sync.Mutex

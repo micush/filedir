@@ -121,6 +121,8 @@ Properties gives a file and a folder the same facts. For a folder, the size is e
 
 **Quick change detection.** A change made on a node's disk is noticed within about a second (inotify), and the other nodes are told right away. A scan every 30 seconds remains as a safety net.
 
+**Sync API.** The files site serves what a sync program on a person's computer needs, under `/api/sync/`: see [docs/SYNC-API.md](docs/SYNC-API.md). There is no client program yet.
+
 **WebDAV.** The files site also speaks WebDAV at `/dav/`, so you can mount it as a network drive in Windows or Finder, or use it with rclone. It uses the same sign-in and groups as the Files page. A file the ignore patterns cover can still be written, read, deleted and renamed by its name over WebDAV, so that programs which save through a temporary file (such as `*.tmp`) work; it is not listed and does not reach the other nodes.
 
 **The files site.** People who only need their files get the Files page and nothing else, on the gateways' addresses (the VIPs and anycast addresses) at port 443, with a sign-in of its own. They never see a cluster setting. Sessions are shared between nodes, so being sent to a different node doesn't sign anyone out. Two public-link features live here too. **Copy public link…** makes a link that downloads one file with no sign-in, for 1 to 30 days. It is signed with a key derived from the cluster secret, so every node accepts it, and it can't be withdrawn before it expires. **Upload from URL…** has the node fetch an http or https address into the folder in the background, and the footer shows how far it has got, with a Cancel button. Its own address and link-local addresses are refused.

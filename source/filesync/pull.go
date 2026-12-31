@@ -567,6 +567,8 @@ func (f *Folder) pullFile(fi, l FileInfo, p string, conflict bool, src Source) (
 		return false, err
 	}
 	// the file may have been written to while the blocks were coming: look again, just before the swap
+	f.wmu.Lock()
+	defer f.wmu.Unlock()
 	if err := f.checkLocal(p, &l); err != nil {
 		return false, err
 	}

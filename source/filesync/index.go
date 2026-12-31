@@ -24,6 +24,7 @@ type index struct {
 	sg      syncGroup  // shares journal syncs between writers
 	snap    []FileInfo // the sorted copy snapshot hands out, kept until the index changes (nil: not built)
 	alg     string     // the hash of the blocks, as the journal's first line says ("": SHA-256, from before it was said)
+	epoch   string     // names this index, for the change feed (syncapi.go)
 }
 
 type journalLine struct {
@@ -67,6 +68,9 @@ func loadIndex(dir string, allowLegacy bool) (*index, error) {
 		return nil, ErrLegacyIndex
 	}
 	var err error
+	if ix.epoch, err = loadEpoch(dir, ix.lines == 0); err != nil {
+		return nil, err
+	}
 	if ix.jf, err = os.OpenFile(ix.path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600); err != nil {
 		return nil, err
 	}

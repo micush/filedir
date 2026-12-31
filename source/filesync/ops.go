@@ -163,6 +163,12 @@ func (f *Folder) writeAt(name, p string, r io.Reader, size int64) (int64, error)
 // install puts a finished temporary file in place of name: what was there is kept in the trash, and the file is recorded in the index when
 // its blocks are known.
 func (f *Folder) install(name, p, tmp string, n int64, blocks []Block, record bool) error {
+	f.wmu.Lock()
+	defer f.wmu.Unlock()
+	return f.installLocked(name, p, tmp, n, blocks, record)
+}
+
+func (f *Folder) installLocked(name, p, tmp string, n int64, blocks []Block, record bool) error {
 	mode := os.FileMode(0o644)
 	if st, err := os.Lstat(p); err == nil && st.Mode().IsRegular() {
 		mode = st.Mode().Perm()
@@ -255,25 +261,39 @@ func (f *Folder) ResumeAppend(id string, off int64, r io.Reader) (int64, error) 
 
 // ResumeFinish puts a complete upload in place as name, and records it in the index.  size is what the browser says the file is.
 func (f *Folder) ResumeFinish(name, id string, size int64) (int64, error) {
+	n, _, err := f.resumeFinish(name, id, size, nil, "")
+	return n, err
+}
+
+// ResumeFinishIf is ResumeFinish that replaces name only if it is still at revision base (RevNone: only if nothing is
+// there).  With ErrStale the revision found is returned and the upload is kept; on success, the new revision.
+// want, when not empty, is the revision the upload must have: one that does not add up to it is dropped (ErrBadInfo).
+// A file that is at that revision already is a success: the same upload, sent again after its answer was lost.
+func (f *Folder) ResumeFinishIf(name, id string, size int64, base, want string) (string, error) {
+	_, rev, err := f.resumeFinish(name, id, size, &base, want)
+	return rev, err
+}
+
+func (f *Folder) resumeFinish(name, id string, size int64, base *string, want string) (int64, string, error) {
 	tmp, err := f.resumePath(id)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	p, err := f.resolve(name)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if st, err := os.Lstat(p); err == nil && st.IsDir() {
-		return 0, ErrIsDir
+		return 0, "", ErrIsDir
 	}
 	fh, err := os.Open(tmp)
 	if err != nil {
-		return 0, ErrNotFound
+		return 0, "", ErrNotFound
 	}
 	st, err := fh.Stat()
 	if err != nil || st.Size() != size {
 		fh.Close()
-		return 0, ErrOffset
+		return 0, "", ErrOffset
 	}
 	blocks, n, err := HashBlocks(fh, size)
 	fh.Close()
@@ -281,16 +301,32 @@ func (f *Folder) ResumeFinish(name, id string, size int64) (int64, error) {
 		err = ErrTooBig
 	}
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if sf, err := os.OpenFile(tmp, os.O_RDWR, 0); err == nil { // on disk before it takes the place of the old one
 		sf.Sync()
 		sf.Close()
 	}
-	return n, f.install(name, p, tmp, n, blocks, true)
+	if base == nil {
+		return n, "", f.install(name, p, tmp, n, blocks, true)
+	}
+	rev := Rev(n, blocks)
+	if want != "" && rev != want {
+		os.Remove(tmp)
+		return 0, "", fmt.Errorf("%w: what arrived is not what was announced", ErrBadInfo)
+	}
+	cur, err := f.ifRev(name, *base, func() error { return f.installLocked(name, p, tmp, n, blocks, true) })
+	if errors.Is(err, ErrStale) && cur == rev {
+		os.Remove(tmp)
+		return n, rev, nil
+	}
+	if errors.Is(err, ErrStale) {
+		return 0, cur, err
+	}
+	return n, rev, err
 }
 
 // ResumeDrop forgets an upload.
