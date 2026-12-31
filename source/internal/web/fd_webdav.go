@@ -206,7 +206,7 @@ func (w *WebServer) handleDAV(rw http.ResponseWriter, r *http.Request) {
 			http.Error(rw, "a folder is removed under Synced Folders", http.StatusForbidden)
 			return
 		}
-		if err := t.F.F.Delete(t.Rel); err != nil {
+		if err := t.F.F.LocalDelete(t.Rel); err != nil {
 			files.DavFail(rw, err)
 			return
 		}
@@ -247,7 +247,7 @@ func (w *WebServer) davGet(rw http.ResponseWriter, r *http.Request, t files.DavT
 		http.Redirect(rw, r, "/", http.StatusSeeOther) // a browser pointed here is sent to the Files page
 		return
 	}
-	fh, st, err := t.F.F.OpenRead(t.Rel)
+	fh, st, err := t.F.F.LocalOpenRead(t.Rel)
 	if errors.Is(err, filesync.ErrIsDir) {
 		http.Redirect(rw, r, "/", http.StatusSeeOther)
 		return
@@ -301,7 +301,7 @@ func (w *WebServer) davPut(rw http.ResponseWriter, r *http.Request, t files.DavT
 		return
 	}
 	existed := false
-	if st, err := t.F.F.Stat(t.Rel); err == nil {
+	if st, err := t.F.F.LocalStat(t.Rel); err == nil {
 		if st.IsDir() {
 			http.Error(rw, "that is a folder", http.StatusMethodNotAllowed)
 			return
@@ -313,7 +313,7 @@ func (w *WebServer) davPut(rw http.ResponseWriter, r *http.Request, t files.DavT
 		return
 	}
 	files.FdNoDeadlines(rw)
-	n, err := t.F.F.WriteFile(t.Rel, files.FdUploadFrom(r))
+	n, err := t.F.F.LocalWriteFile(t.Rel, files.FdUploadFrom(r))
 	if err != nil {
 		files.DavFail(rw, err)
 		return
@@ -343,7 +343,15 @@ func (w *WebServer) davMoveCopy(rw http.ResponseWriter, r *http.Request, src fil
 		http.Error(rw, "that destination is not allowed", http.StatusForbidden)
 		return
 	}
-	if _, err := src.F.F.Stat(src.Rel); err != nil {
+	// a file that is left out of the sync can be moved within its folder, also onto a synced name (filesync/local.go)
+	stat := (*filesync.Folder).Stat
+	ignored := false
+	if move && src.Id == dst.Id && src.F.F.Ignored(src.Rel, false) {
+		if st, err := src.F.F.LocalStat(src.Rel); err == nil && st.Mode().IsRegular() {
+			stat, ignored = (*filesync.Folder).LocalStat, true
+		}
+	}
+	if _, err := stat(src.F.F, src.Rel); err != nil {
 		files.DavFail(rw, err)
 		return
 	}
@@ -356,18 +364,26 @@ func (w *WebServer) davMoveCopy(rw http.ResponseWriter, r *http.Request, src fil
 		return
 	}
 	existed := false
-	if _, err := dst.F.F.Stat(dst.Rel); err == nil {
+	if st, err := stat(dst.F.F, dst.Rel); err == nil {
 		existed = true
 		if strings.EqualFold(r.Header.Get("Overwrite"), "F") {
 			http.Error(rw, "the destination is there", http.StatusPreconditionFailed)
 			return
 		}
-		if err := dst.F.F.Delete(dst.Rel); err != nil { // to the trash, like any other delete
+		if ignored && st.IsDir() {
+			http.Error(rw, "that is a folder", http.StatusMethodNotAllowed)
+			return
+		}
+		if ignored {
+			// RenameIgnored replaces it in one step
+		} else if err := dst.F.F.Delete(dst.Rel); err != nil { // to the trash, like any other delete
 			files.DavFail(rw, err)
 			return
 		}
 	}
 	switch {
+	case ignored:
+		err = src.F.F.RenameIgnored(src.Rel, dst.Rel)
 	case move && src.Id == dst.Id:
 		err = src.F.F.Rename(src.Rel, dst.Rel)
 	default:

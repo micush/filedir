@@ -1,5 +1,25 @@
 # Changelog
 
+## [v146] - 2026-12-30 — Saving over WebDAV through an ignored temporary file
+
+### Fixed
+- A program that saves by writing a temporary file and renaming it over the document could not save over WebDAV when the folder's ignore list covered the temporary file, as `*.tmp` covers WordCraft's `.wordcraft-save-*.tmp`: the write was refused with 403.
+
+### Changed
+- WebDAV reads, writes and deletes a file the ignore list covers when it is asked for by name, and renames it within its folder, also over a synced file, which is replaced in one step and kept in the trash. Such a file stays on that node and is not listed. A synced file or folder still cannot be given an ignored name, and an ignored folder cannot be made. The Files page, MCP and the other nodes are unchanged. This also reaches ignored files that were on the node already, for a person who may write to the folder or (to read) look at it.
+
+### Verified
+- gofmt, build and `go vet`; `go test -race -count=1 ./...` and the same with `CGO_ENABLED=0` (except `filesync/blake3`, below); the soak's default seeds 1 to 12 converge.
+- New tests: the save sequence over WebDAV (and what stays refused), and that a document replaced this way reaches a second node as an ordinary change, with no temporary file.
+- Signed in through PAM on a test server: a member saved through a temporary file; a user outside the group and a wrong password were refused.
+- Cross-built for amd64, arm64, arm, 386 and riscv64; `node --check` on the web GUI scripts.
+
+### Not verified
+- Not tried with WordCraft or a Dolphin mount.
+- Two running daemons were not used, and nothing was tried on a gateway address.
+- The `filesync/blake3` tests do not build on arm64, where this was tested (the same before this change); they were not run.
+- Restoring an ignored file from the trash on the Files page was not tried.
+
 ## [v145] - 2026-12-30 — Parallel WebDAV sign-ins are no longer refused
 
 ### Fixed

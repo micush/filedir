@@ -23,6 +23,18 @@ var (
 
 // resolve gives the path of a name inside the folder ("" is the folder itself, which only a few operations accept).
 func (f *Folder) resolve(name string) (string, error) {
+	p, err := f.resolveAny(name)
+	if err != nil {
+		return "", err
+	}
+	if f.ignored(name, false) || f.ignored(name, true) {
+		return "", fmt.Errorf("%w: %s is left out of the sync", ErrBadName, name)
+	}
+	return p, nil
+}
+
+// resolveAny is resolve without the ignore patterns (local.go).
+func (f *Folder) resolveAny(name string) (string, error) {
 	if err := f.marker(); err != nil {
 		return "", err
 	}
@@ -31,9 +43,6 @@ func (f *Folder) resolve(name string) (string, error) {
 	}
 	if !filepath.IsLocal(name) {
 		return "", fmt.Errorf("%w: %s is outside the folder", ErrBadName, name)
-	}
-	if f.ignored(name, false) || f.ignored(name, true) {
-		return "", fmt.Errorf("%w: %s is left out of the sync", ErrBadName, name)
 	}
 	return f.full(name)
 }
@@ -44,6 +53,10 @@ func (f *Folder) OpenRead(name string) (*os.File, os.FileInfo, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	return openRead(name, p)
+}
+
+func openRead(name, p string) (*os.File, os.FileInfo, error) {
 	fh, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -98,6 +111,10 @@ func (f *Folder) writeFile(name string, r io.Reader, size int64) (int64, error) 
 	if err != nil {
 		return 0, err
 	}
+	return f.writeAt(name, p, r, size)
+}
+
+func (f *Folder) writeAt(name, p string, r io.Reader, size int64) (int64, error) {
 	if st, err := os.Lstat(p); err == nil && st.IsDir() {
 		return 0, ErrIsDir
 	}
@@ -338,6 +355,10 @@ func (f *Folder) Delete(name string) error {
 	if err != nil {
 		return err
 	}
+	return f.deleteAt(name, p)
+}
+
+func (f *Folder) deleteAt(name, p string) error {
 	if _, err := os.Lstat(p); err != nil {
 		if os.IsNotExist(err) {
 			// gone from the disk but still in the index (a scan refused to record it): deleting it again records it

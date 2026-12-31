@@ -22,6 +22,13 @@ func (f *Folder) Stat(name string) (os.FileInfo, error) {
 	} else if err := f.marker(); err != nil {
 		return nil, err
 	}
+	return statAt(p, nil)
+}
+
+func statAt(p string, err error) (os.FileInfo, error) {
+	if err != nil {
+		return nil, err
+	}
 	st, err := os.Lstat(p)
 	if os.IsNotExist(err) {
 		return nil, ErrNotFound

@@ -313,7 +313,7 @@ func DavStat(t DavTarget, segs []string) (davItem, error) {
 	if t.F == nil {
 		return davItem{Href: davHref(nil, true), Dir: true, mod: time.Now()}, nil
 	}
-	st, err := t.F.F.Stat(t.Rel)
+	st, err := t.F.F.LocalStat(t.Rel)
 	if err != nil {
 		return davItem{}, err
 	}
@@ -386,7 +386,7 @@ func DavParentThere(t DavTarget) bool {
 	if p == "." {
 		return true
 	}
-	st, err := t.F.F.Stat(p)
+	st, err := t.F.F.LocalStat(p)
 	return err == nil && st.IsDir()
 }
 
