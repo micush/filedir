@@ -1,5 +1,26 @@
 # Changelog
 
+## [v149] - 2026-12-31 — Sync client: the Linux app
+
+### Added
+- `filedir-tray` (`source/client/filedirtray`), for KDE and GNOME: a tray icon and menu, sign-in and folder dialogs through `kdialog` or `zenity`, notifications, start at login, and its own `install` and `uninstall`. It sends a change here within seconds and looks for server changes every 30 seconds. The sign-in is kept in the desktop's keyring when there is one. It is pure Go with the standard library only; D-Bus is spoken directly (`source/client/dbus`). See the README.
+
+### Changed
+- `filedir-sync` and the app do not sync with the same settings at once.
+
+### Verified
+- gofmt, build and `go vet` (the client for windows and darwin too); `go test -race -count=1 ./...` and the tests with `CGO_ENABLED=0` (except `filesync/blake3`, below); the soak's default seeds 1 to 12 converge.
+- New tests of the D-Bus layer against a real `dbus-daemon`, of the token in a keyring, and of the app's address, folder, desktop-entry and icon code.
+- By hand on a virtual display with a real `dbus-daemon`, GNOME Keyring and the Xfce panel's tray, against a test server: install; an unknown certificate; sign-in (also with a wrong password) and sign-out; adding, refusing and removing folders; sync both ways; a conflict; pause; the mass-delete stop and going on after it; start at login with the saved sign-in; a desktop without a tray. With both `zenity` and `kdialog`.
+- The client cross-built for linux, windows and darwin (amd64, arm64); the app also for 386, arm and riscv64; the server for amd64, arm64, arm, 386 and riscv64.
+
+### Not verified
+- Not run on a real KDE Plasma or GNOME session: the tray was Xfce's, which uses the same protocol. KWallet was not tried. Not run against a running cluster.
+- Whether the application menu of a real Plasma or GNOME picks up the new entry at once.
+- Very large files and very large folders were not tried. A changed file is sent and fetched whole, not block by block.
+- No apps for Windows or macOS yet; the command was not run on either.
+- The `filesync/blake3` tests do not build on arm64, where this was tested (the same before this change); they were not run.
+
 ## [v148] - 2026-12-31 — Sync client: the engine, as a command
 
 ### Added

@@ -121,8 +121,8 @@ func run(ctx context.Context, args []string) error {
 		return cfg.Save()
 	case "logout":
 		err := cfg.Client().SignOut(ctx)
-		cfg.Token = ""
-		if serr := cfg.Save(); err == nil {
+		cfg.InKeyring = false // the command cannot reach the keyring; what is left there no longer works
+		if serr := cfg.Forget(); err == nil {
 			err = serr
 		}
 		return err
@@ -161,6 +161,14 @@ func run(ctx context.Context, args []string) error {
 		}
 		return errors.New("that directory is not synced")
 	case "sync", "watch":
+		unlock, err := engine.Lock(*dir)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if cfg.Token == "" && cfg.InKeyring {
+			return errors.New("the app keeps this sign-in in the keyring; use the app, or sign in again (login)")
+		}
 		if cfg.Token == "" {
 			return errors.New("sign in first (login)")
 		}

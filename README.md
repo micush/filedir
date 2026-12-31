@@ -121,7 +121,17 @@ Properties gives a file and a folder the same facts. For a folder, the size is e
 
 **Quick change detection.** A change made on a node's disk is noticed within about a second (inotify), and the other nodes are told right away. A scan every 30 seconds remains as a safety net.
 
-**Sync client.** `filedir-sync` keeps a folder on a Windows, macOS or Linux computer the same as a filedir folder. So far it is a command; native apps are to follow. Build it in `source/` (set `GOOS` to `windows` or `darwin` for those):
+**Sync client.** It keeps a folder on a person's computer the same as a filedir folder. On Linux (KDE and GNOME) it is an app with a tray icon; on Windows and macOS it is so far the command `filedir-sync`, with apps to follow.
+
+**Linux app.** Build it in `source/`, copy the one file to the computer and start it. It offers to add itself to the applications and to start at login, then asks for the server, your name and password, and the folder to sync.
+
+```sh
+CGO_ENABLED=0 go build -o filedir-tray ./client/filedirtray   # GOARCH=amd64 or arm64 for another kind of computer
+```
+
+The dialogs are the desktop's own, so it needs `kdialog` (KDE) or `zenity` (GNOME); both desktops ship theirs. The tray icon's menu has the folders, pause, add and remove, sign in and out, and start at login; opening filedir Sync from the applications shows the same choices in a window. **GNOME** shows tray icons only with the AppIndicator extension (Ubuntu has it; on Fedora install `gnome-shell-extension-appindicator`); without it, syncing and notifications work and the window is how you change settings. The sign-in is kept in the desktop's keyring when there is one, otherwise in `~/.config/filedir-sync/config.json`, readable by you only. `filedir-tray uninstall` removes it again; folders and settings stay.
+
+**The command.** Build it in `source/` (set `GOOS` to `windows` or `darwin` for those). On one computer use the app or the command, not both at once.
 
 ```
 go build -o filedir-sync ./client/filedirsync
