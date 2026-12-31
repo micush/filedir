@@ -209,8 +209,7 @@ func (s *Syncer) leftOut(name string, dir bool) bool {
 	for i := range parts {
 		isDir := dir || i < len(parts)-1
 		base := parts[i]
-		if base == metaDir || base == ".filedir" || base == ".DS_Store" || base == "Thumbs.db" || base == "desktop.ini" ||
-			strings.HasPrefix(base, "~$") || strings.HasPrefix(base, ".~lock.") || strings.HasPrefix(base, ".wordcraft-save-") {
+		if base == metaDir || base == ".filedir" || junk(base) || strings.HasPrefix(base, ".wordcraft-save-") {
 			return true
 		}
 		full := strings.Join(parts[:i+1], "/")

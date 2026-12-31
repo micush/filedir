@@ -1,5 +1,26 @@
 # Changelog
 
+## [v150] - 2026-12-31 — System files of macOS, Windows and Linux are always left out
+
+### Changed
+- Every synced folder leaves out what desktops and office programs leave behind, without a pattern: `.DS_Store`, `._*`, `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems`, `.apdisk`, `.DocumentRevisions-V100`, `.AppleDouble`, `Thumbs.db`, `desktop.ini`, `~$*`, `.~lock.*`, `.directory`, `.Trash-*` (capitals do not matter). There is no setting to keep them. The sync client leaves them out too.
+- The Files page, its search, folder sizes and file counts no longer show what a folder leaves out, also when it was synced before it came to be left out. This goes for your own ignore patterns too. Nothing is deleted: the files stay on the disks.
+
+### Upgrade
+- Upgrade every node. A node still on an older version goes on syncing these files among the older ones.
+- Copies already on the nodes stay where they are and are no longer kept in step. They can still be reached by name over WebDAV.
+
+### Verified
+- gofmt, build and `go vet`; `go test -race -count=1 ./...` and the tests with `CGO_ENABLED=0` (except `filesync/blake3`, below); the soak's default seeds 1 to 12 converge; `node --check` of the changed scripts.
+- New tests: the names left out, the same list in the client, and that the Files page neither lists nor finds them, also a file the index already had.
+- On the files site with real PAM: a member signed in and listed a folder; a wrong password, an account outside the group and root were refused.
+- Cross-built for linux amd64, arm64, arm, 386 and riscv64; the client also for windows and darwin.
+
+### Not verified
+- Not run against a running cluster, or with a mix of old and new nodes.
+- Not tried with a real Mac or Windows computer writing over WebDAV.
+- The `filesync/blake3` tests do not build on arm64, where this was tested (the same before this change); they were not run.
+
 ## [v149] - 2026-12-31 — Sync client: the Linux app
 
 ### Added

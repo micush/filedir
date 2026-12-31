@@ -36,7 +36,7 @@ It is a single Go program that uses nothing outside the standard library. It sha
 - **Quick**: changes are noticed within about a second, and a scan every 30 seconds is the safety net.
 - **Fast transfers**: blocks are fetched from several nodes at once, also from nodes that are still receiving the file, and each block's hash is checked.
 - **Conflicts lose nothing**: the version that loses is kept beside the winner.
-- **Per folder**: its own path on each node, ignore patterns, a size limit and how long the trash is kept.
+- **Per folder**: its own path on each node, ignore patterns (on top of the always ignored system files of macOS, Windows and Linux), a size limit and how long the trash is kept.
 - **Catches up**: a node that was down gets what it missed when it returns.
 
 ### Safety nets
@@ -316,7 +316,7 @@ A folder is a row in Configure ▸ Folders (`settings.files.folders`):
 |---|---|
 | `id` | the folder's name in the cluster. The same id on two nodes is the same folder |
 | `path` | the directory on this node. It must contain a `.filedir` marker file (the GUI creates it when you add the folder) |
-| `ignore` | patterns that are neither scanned nor sent |
+| `ignore` | patterns that are neither scanned nor sent; system files such as `.DS_Store`, `._*`, `Thumbs.db` and office lock files are always left out |
 | `ignore_perms` | don't treat a permission change as a change |
 | `max_file_mb` | the largest file taken; 0 means no limit |
 | `trash_days` | how long replaced and deleted files stay in `.filedir/trash` (default 30); while a "Disk nearly full" alert is open on a node, that node empties the trash of the folders on the full disk. the trash folder at the end of the Files folder pane lists a node's trash, with Restore, Delete and Empty trash on right-click |

@@ -116,11 +116,8 @@ func (f *Folder) marker() error {
 	return nil
 }
 
-// ignored says whether a name is left out of the folder by the ignore patterns.
+// ignored says whether a name is left out of the folder: by the ignore patterns, or as what desktops leave behind.
 func (f *Folder) ignored(name string, isDir bool) bool {
-	if len(f.cfg.Ignore) == 0 {
-		return false
-	}
 	// a name under an ignored folder is left out too: the scan never goes into it, so a file from a peer (or an upload) that
 	// lands there would be one this node never indexes, and would then be refused as "changed here since the last scan"
 	for i := 0; i < len(name); i++ {
@@ -132,6 +129,9 @@ func (f *Folder) ignored(name string, isDir bool) bool {
 }
 
 func (f *Folder) ignoredName(name string, isDir bool) bool {
+	if Junk(path.Base(name)) {
+		return true
+	}
 	for _, p := range f.cfg.Ignore {
 		dirOnly := strings.HasSuffix(p, "/")
 		p = strings.TrimSuffix(p, "/")

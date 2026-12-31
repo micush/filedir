@@ -83,6 +83,9 @@ func (s *FdService) Status() FdNodeStatus {
 		if f.F != nil {
 			fs.Active = f.F.Transfers()
 			for _, e := range f.F.Entries() {
+				if !e.Deleted && f.F.Ignored(e.Name, e.Kind == filesync.KDir) {
+					continue
+				}
 				switch {
 				case e.Deleted:
 					fs.Deleted++
@@ -181,7 +184,7 @@ func dirsWithDirs(f *FdFolder) map[string]bool {
 		return out
 	}
 	for _, e := range f.F.Entries() {
-		if e.Deleted || e.Kind != filesync.KDir {
+		if e.Deleted || e.Kind != filesync.KDir || f.F.Ignored(e.Name, true) {
 			continue
 		}
 		d := path.Dir(e.Name)
@@ -219,8 +222,8 @@ func (s *FdService) List(folder, dir string, limit int, dirsOnly ...bool) ([]Fil
 		if e.Deleted || !strings.HasPrefix(e.Name, prefix) || strings.Contains(e.Name[len(prefix):], "/") || e.Name == dir || mounts[e.Name] {
 			continue
 		}
-		if onlyDirs && e.Kind != filesync.KDir {
-			continue
+		if onlyDirs && e.Kind != filesync.KDir || f.F.Ignored(e.Name, e.Kind == filesync.KDir) {
+			continue // left out, also when the index knew it before it was
 		}
 		v := FileView{Name: e.Name[len(prefix):], Path: e.Name, Size: e.Size, Target: e.Target, By: string(e.By), Conflct: strings.Contains(e.Name, ".sync-conflict-")}
 		switch e.Kind {
@@ -304,7 +307,7 @@ func (s *FdService) Search(q string, limit int, scope ...string) (out []FileHit,
 					break
 				}
 			}
-			if !ok {
+			if !ok || f.F.Ignored(e.Name, e.Kind == filesync.KDir) {
 				continue
 			}
 			v := FileView{Name: e.Name[strings.LastIndexByte(e.Name, '/')+1:], Path: e.Name, Size: e.Size, Target: e.Target, By: string(e.By), Conflct: strings.Contains(e.Name, ".sync-conflict-")}

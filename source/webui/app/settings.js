@@ -1413,7 +1413,7 @@ const makeConfigView = (only) => {
       ["general", "Settings", settingsTabs()],
       ["groups", "Gateway groups", h("div", {}, groupsEl)],
       ["files", "Folders", h("div", {}, section("Synced folders", folders.el,
-        h("p", { class: "hint" }, "Each folder is kept the same on every node. A node that is added later fills itself from the others. Files that are deleted stay in each node's trash for 30 days. Ignore: names or patterns left out, such as *.tmp or cache/.")))],
+        h("p", { class: "hint" }, "Each folder is kept the same on every node. A node that is added later fills itself from the others. Files that are deleted stay in each node's trash for 30 days. Ignore: names or patterns left out, such as *.tmp or cache/. System files such as .DS_Store are always left out.")))],
       ["web", "Web GUI", h("div", {}, section("Web GUI", web.el), certBox)],
       ["sso", "SSO", section("Single sign-on",
         sso.el)],

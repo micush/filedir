@@ -484,7 +484,7 @@ func (w *WebServer) handleFilesSize(rw http.ResponseWriter, r *http.Request, s *
 	p := strings.Trim(r.URL.Query().Get("path"), "/")
 	var files, dirs, bytes int64
 	for _, e := range f.F.Entries() {
-		if e.Deleted || (p != "" && e.Name != p && !strings.HasPrefix(e.Name, p+"/")) || e.Name == p {
+		if e.Deleted || (p != "" && e.Name != p && !strings.HasPrefix(e.Name, p+"/")) || e.Name == p || f.F.Ignored(e.Name, e.Kind == filesync.KDir) {
 			continue
 		}
 		switch e.Kind {

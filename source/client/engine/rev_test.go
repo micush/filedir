@@ -39,3 +39,12 @@ func TestBadNames(t *testing.T) {
 		t.Error(why)
 	}
 }
+
+func TestJunkMatchesServer(t *testing.T) {
+	for _, n := range []string{".DS_Store", "._x", ".Spotlight-V100", ".Trashes", ".fseventsd", ".TemporaryItems", ".apdisk", ".DocumentRevisions-V100", ".AppleDouble",
+		"Thumbs.db", "DESKTOP.INI", ".directory", "~$x", ".~lock.x#", ".Trash-1000", "x", ".env", "a._b"} {
+		if junk(n) != filesync.Junk(n) {
+			t.Error(n)
+		}
+	}
+}
