@@ -212,3 +212,42 @@ func loadEpoch(dir string, fresh bool) (string, error) {
 	e := hex.EncodeToString(r[:])
 	return e, os.WriteFile(p, []byte(e), 0o600)
 }
+
+// MkdirRecorded is Mkdir that puts the folder, and any above it that the index lacks, into the index at once: a client
+// that has just made them is told of them, and a deletion that follows is recorded, without waiting for a scan.
+func (f *Folder) MkdirRecorded(name string) error {
+	if err := f.Mkdir(name); err != nil {
+		return err
+	}
+	f.recordDirs(name)
+	return nil
+}
+
+// recordDirs indexes the directory name and those above it, as a scan would.
+func (f *Folder) recordDirs(name string) {
+	var out []FileInfo
+	for i := 0; i <= len(name); i++ {
+		if i < len(name) && name[i] != '/' || i == 0 {
+			continue
+		}
+		d := name[:i]
+		p, err := f.resolve(d)
+		if err != nil {
+			return
+		}
+		st, err := os.Lstat(p)
+		if err != nil || !st.IsDir() {
+			return
+		}
+		l, have := f.ix.get(d)
+		if have && !l.Deleted && l.Kind == KDir {
+			continue
+		}
+		nf := FileInfo{Name: d, Kind: KDir, ModNs: st.ModTime().UnixNano(), Version: l.Version.Bump(f.cfg.Node), By: f.cfg.Node}
+		if !f.cfg.IgnorePerms {
+			nf.Mode = uint32(st.Mode().Perm())
+		}
+		out = append(out, nf)
+	}
+	f.ix.put(out...)
+}

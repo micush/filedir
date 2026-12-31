@@ -516,7 +516,7 @@ func (w *WebServer) handleSyncMkdir(rw http.ResponseWriter, r *http.Request, who
 	if f == nil {
 		return
 	}
-	if err := f.F.Mkdir(in.Path); err != nil {
+	if err := f.F.MkdirRecorded(in.Path); err != nil {
 		files.FdFail(rw, err)
 		return
 	}

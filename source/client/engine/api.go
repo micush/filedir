@@ -1,0 +1,509 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// TLSOptions says how the server's certificate is checked.  The zero value checks it as a browser does.
+type TLSOptions struct {
+	Pin      string `json:"pin,omitempty"`      // trust exactly the certificate with this SHA-256 (hex), whoever signed it
+	Insecure bool   `json:"insecure,omitempty"` // accept any certificate: whoever can intercept the connection can pose as the server
+}
+
+func (o TLSOptions) config() *tls.Config {
+	c := &tls.Config{MinVersion: tls.VersionTLS12}
+	switch {
+	case o.Pin != "":
+		want := strings.ToLower(strings.ReplaceAll(o.Pin, ":", ""))
+		c.InsecureSkipVerify = true // the check below takes the place of the usual one
+		c.VerifyConnection = func(s tls.ConnectionState) error {
+			if len(s.PeerCertificates) == 0 || subtle.ConstantTimeCompare([]byte(fingerprint(s.PeerCertificates[0])), []byte(want)) != 1 {
+				return errors.New("the server's certificate is not the one that was accepted")
+			}
+			return nil
+		}
+	case o.Insecure:
+		c.InsecureSkipVerify = true
+	}
+	return c
+}
+
+func fingerprint(c *x509.Certificate) string {
+	h := sha256.Sum256(c.Raw)
+	return hex.EncodeToString(h[:])
+}
+
+// ServerCert connects to a server and reports its certificate, so that a person can be asked whether to pin it.
+// trusted says the usual check passes, so there is nothing to ask.
+func ServerCert(ctx context.Context, server string) (pin string, trusted bool, err error) {
+	u, err := url.Parse(server)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return "", false, errors.New("the server address starts with https://")
+	}
+	host := u.Host
+	if u.Port() == "" {
+		host = net.JoinHostPort(u.Hostname(), "443")
+	}
+	d := tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}} // only to look: nothing is sent
+	conn, err := d.DialContext(ctx, "tcp", host)
+	if err != nil {
+		return "", false, err
+	}
+	defer conn.Close()
+	certs := conn.(*tls.Conn).ConnectionState().PeerCertificates
+	if len(certs) == 0 {
+		return "", false, errors.New("the server sent no certificate")
+	}
+	pool := x509.NewCertPool()
+	for _, c := range certs[1:] {
+		pool.AddCert(c)
+	}
+	_, verr := certs[0].Verify(x509.VerifyOptions{DNSName: u.Hostname(), Intermediates: pool})
+	return fingerprint(certs[0]), verr == nil, nil
+}
+
+// ErrSignIn: the server wants the name and password again.
+var ErrSignIn = errors.New("sign in again")
+
+// apiError is an answer that is not a success.
+type apiError struct {
+	Code   int
+	Msg    string
+	Rev    *string
+	Offset *int64
+}
+
+func (e *apiError) Error() string { return fmt.Sprintf("server: %d %s", e.Code, e.Msg) }
+
+func isConflict(err error) bool {
+	var e *apiError
+	return errors.As(err, &e) && e.Code == http.StatusConflict
+}
+
+// Client talks to one server.
+type Client struct {
+	Server string // https://host[:port]
+
+	mu      sync.Mutex
+	token   string
+	onToken func(string) // told when the server hands out a fresh token
+
+	hc    *http.Client
+	sleep func(context.Context, time.Duration) error
+	tries int
+	stall time.Duration // a transfer with nothing moving for this long is broken off
+	chunk int
+}
+
+// NewClient makes a client for server; token may be empty until SignIn.
+func NewClient(server, token string, opt TLSOptions, onToken func(string)) *Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = opt.config()
+	tr.ResponseHeaderTimeout = 2 * time.Minute
+	return &Client{Server: strings.TrimRight(server, "/"), token: token, onToken: onToken,
+		hc:    &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		tries: 6, stall: time.Minute, chunk: 1 << 20,
+		sleep: func(ctx context.Context, d time.Duration) error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(d):
+				return nil
+			}
+		}}
+}
+
+// Token is the sign-in as it is now.
+func (c *Client) Token() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.token
+}
+
+func (c *Client) setToken(t string) {
+	c.mu.Lock()
+	c.token = t
+	f := c.onToken
+	c.mu.Unlock()
+	if f != nil {
+		f(t)
+	}
+}
+
+// stallReader breaks a request off when its body stops moving.
+type stallReader struct {
+	r     io.Reader
+	timer *time.Timer
+	d     time.Duration
+}
+
+func (s stallReader) Read(p []byte) (int, error) {
+	s.timer.Reset(s.d)
+	return s.r.Read(p)
+}
+
+// send makes one request.  The caller closes the body, which also ends the stall watch.
+func (c *Client) send(ctx context.Context, method, path string, body []byte, hdr map[string]string) (*http.Response, io.ReadCloser, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	timer := time.AfterFunc(5*time.Minute, cancel)
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.Server+path, rd)
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	if t := c.Token(); t != "" {
+		req.Header.Set("Authorization", "Bearer "+t)
+	}
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	res, err := c.hc.Do(req)
+	if err != nil {
+		timer.Stop()
+		cancel()
+		return nil, nil, err
+	}
+	if t := res.Header.Get("X-Filedir-Token"); t != "" {
+		c.setToken(t)
+	}
+	timer.Reset(c.stall)
+	return res, struct {
+		io.Reader
+		io.Closer
+	}{stallReader{res.Body, timer, c.stall}, closer(func() error { timer.Stop(); err := res.Body.Close(); cancel(); return err })}, nil
+}
+
+type closer func() error
+
+func (f closer) Close() error { return f() }
+
+func readError(res *http.Response, body io.Reader) error {
+	e := &apiError{Code: res.StatusCode, Msg: http.StatusText(res.StatusCode)}
+	var in struct {
+		Error  string
+		Rev    *string
+		Offset *int64
+	}
+	if json.NewDecoder(io.LimitReader(body, 1<<16)).Decode(&in) == nil {
+		if in.Error != "" {
+			e.Msg = in.Error
+		}
+		e.Rev, e.Offset = in.Rev, in.Offset
+	}
+	if res.StatusCode == http.StatusUnauthorized {
+		return ErrSignIn
+	}
+	return e
+}
+
+// retry runs f until it succeeds, fails for good, or has been tried often enough: a network that drops and a server
+// that says it is busy are waited out, longer each time.
+func (c *Client) retry(ctx context.Context, f func() (wait time.Duration, err error)) error {
+	pause := time.Second
+	for i := 1; ; i++ {
+		wait, err := f()
+		if err == nil || ctx.Err() != nil || i >= c.tries || !passing(err) {
+			return err
+		}
+		if wait < pause {
+			wait = pause
+		}
+		if err := c.sleep(ctx, wait); err != nil {
+			return err
+		}
+		pause = min(pause*2, 30*time.Second)
+	}
+}
+
+// passing says an error may be gone on a later try.
+func passing(err error) bool {
+	if errors.Is(err, ErrSignIn) || errors.Is(err, errLocal) {
+		return false
+	}
+	var e *apiError
+	if errors.As(err, &e) {
+		return e.Code == 429 || e.Code == 502 || e.Code == 503 || e.Code == 504
+	}
+	var certErr *tls.CertificateVerificationError
+	return !errors.As(err, &certErr) && !strings.Contains(err.Error(), "not the one that was accepted")
+}
+
+// errLocal marks a failure on this computer, which the network has nothing to do with.
+var errLocal = errors.New("on this computer")
+
+func local(err error) error { return fmt.Errorf("%w: %w", errLocal, err) }
+
+func retryAfter(res *http.Response) time.Duration {
+	n, _ := strconv.Atoi(res.Header.Get("Retry-After"))
+	return time.Duration(min(n, 600)) * time.Second
+}
+
+// call sends JSON (in nil: none) and reads the data of the answer into out.
+func (c *Client) call(ctx context.Context, method, path string, in, out any) error {
+	var body []byte
+	hdr := map[string]string{}
+	if in != nil {
+		body, _ = json.Marshal(in)
+		hdr["Content-Type"] = "application/json"
+	}
+	return c.retry(ctx, func() (time.Duration, error) {
+		res, rd, err := c.send(ctx, method, path, body, hdr)
+		if err != nil {
+			return 0, err
+		}
+		defer rd.Close()
+		if res.StatusCode != http.StatusOK {
+			return retryAfter(res), readError(res, rd)
+		}
+		env := struct{ Data any }{Data: out}
+		return 0, json.NewDecoder(rd).Decode(&env)
+	})
+}
+
+// SignIn trades name and password for a token.  It is not tried again by itself: a repeated wrong password locks the
+// address out.
+func (c *Client) SignIn(ctx context.Context, user, password, device string) (readOnly bool, err error) {
+	c.mu.Lock()
+	c.token = "" // not handed to onToken: nothing is stored until a sign-in succeeds
+	c.mu.Unlock()
+	body, _ := json.Marshal(map[string]string{"username": user, "password": password, "device": device})
+	res, rd, err := c.send(ctx, "POST", "/api/sync/token", body, map[string]string{"Content-Type": "application/json"})
+	if err != nil {
+		return false, err
+	}
+	defer rd.Close()
+	if res.StatusCode != http.StatusOK {
+		e := readError(res, rd)
+		if res.StatusCode == http.StatusUnauthorized {
+			return false, errors.New("the name or password is wrong, or the account may not use files")
+		}
+		return false, e
+	}
+	var env struct {
+		Data struct {
+			Token    string `json:"token"`
+			ReadOnly bool   `json:"read_only"`
+		}
+	}
+	if err := json.NewDecoder(rd).Decode(&env); err != nil || env.Data.Token == "" {
+		return false, errors.New("that does not look like a filedir server")
+	}
+	c.setToken(env.Data.Token)
+	return env.Data.ReadOnly, nil
+}
+
+// SignOut takes the token back.
+func (c *Client) SignOut(ctx context.Context) error {
+	err := c.call(ctx, "POST", "/api/sync/signout", nil, nil)
+	if err == nil {
+		c.setToken("")
+	}
+	return err
+}
+
+// Folder is a folder the server offers.
+type Folder struct {
+	ID        string   `json:"id"`
+	Ignore    []string `json:"ignore"`
+	MaxFileMB int      `json:"max_file_mb"`
+}
+
+// Folders lists the server's folders and says whether this account only looks.
+func (c *Client) Folders(ctx context.Context) ([]Folder, bool, error) {
+	var d struct {
+		Folders  []Folder `json:"folders"`
+		ReadOnly bool     `json:"read_only"`
+	}
+	err := c.call(ctx, "GET", "/api/sync/folders", nil, &d)
+	return d.Folders, d.ReadOnly, err
+}
+
+type change struct {
+	Name    string `json:"path"`
+	Dir     bool   `json:"dir"`
+	Size    int64  `json:"size"`
+	Rev     string `json:"rev"`
+	Deleted bool   `json:"deleted"`
+}
+
+type changePage struct {
+	Entries []change `json:"entries"`
+	Cursor  string   `json:"cursor"`
+	More    bool     `json:"more"`
+	Reset   bool     `json:"reset"`
+}
+
+func (c *Client) changes(ctx context.Context, folder, under, cursor string) (p changePage, err error) {
+	q := url.Values{"folder": {folder}, "cursor": {cursor}}
+	if under != "" {
+		q.Set("path", under)
+	}
+	err = c.call(ctx, "GET", "/api/sync/changes?"+q.Encode(), nil, &p)
+	return p, err
+}
+
+// download fetches a file at revision rev into part, going on from what part already holds.
+func (c *Client) download(ctx context.Context, folder, name, rev, part string) error {
+	path := "/api/sync/file?" + url.Values{"folder": {folder}, "path": {name}}.Encode()
+	get := func() (time.Duration, error) {
+		f, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY, 0o600) // no O_APPEND: Windows cannot shorten such a file
+		if err != nil {
+			return 0, local(err)
+		}
+		defer f.Close()
+		have, err := f.Seek(0, io.SeekEnd)
+		if err != nil {
+			return 0, local(err)
+		}
+		hdr := map[string]string{"If-Match": `"` + rev + `"`}
+		if have > 0 {
+			hdr["Range"] = "bytes=" + strconv.FormatInt(have, 10) + "-"
+		}
+		res, rd, err := c.send(ctx, "GET", path, nil, hdr)
+		if err != nil {
+			return 0, err
+		}
+		defer rd.Close()
+		switch res.StatusCode {
+		case http.StatusOK:
+			if err := f.Truncate(0); err != nil {
+				return 0, local(err)
+			}
+			if _, err := f.Seek(0, io.SeekStart); err != nil {
+				return 0, local(err)
+			}
+		case http.StatusPartialContent:
+		case http.StatusRequestedRangeNotSatisfiable:
+			return 0, nil // all here already: the check below says whether it is right
+		default:
+			return retryAfter(res), readError(res, rd)
+		}
+		if _, err := io.Copy(f, rd); err != nil {
+			return 0, err
+		}
+		return 0, f.Sync()
+	}
+	// tries are counted from the last time something arrived: a poor line gets a big file across in many pieces
+	size := func() int64 {
+		if st, err := os.Stat(part); err == nil {
+			return st.Size()
+		}
+		return 0
+	}
+	var err error
+	for {
+		had := size()
+		if err = c.retry(ctx, get); err == nil || ctx.Err() != nil || !passing(err) || size() <= had {
+			break
+		}
+	}
+	if err != nil {
+		var e *apiError
+		if errors.As(err, &e) && (e.Code == http.StatusPreconditionFailed || e.Code == http.StatusNotFound) {
+			os.Remove(part)
+			return errMoved
+		}
+		return err
+	}
+	got, _, err := revOfFile(part)
+	if err != nil {
+		return local(err)
+	}
+	if got != rev {
+		os.Remove(part)
+		return errMoved
+	}
+	return nil
+}
+
+// errMoved: the file changed on one side while it was being moved; the next pass sees to it.
+var errMoved = errors.New("it changed while it was on its way")
+
+// upload sends the file at src (at revision rev) over base.
+func (c *Client) upload(ctx context.Context, folder, name, src string, size int64, base, rev string) error {
+	f, err := os.Open(src)
+	if err != nil {
+		return local(err)
+	}
+	defer f.Close()
+	buf := make([]byte, c.chunk)
+	lost := 0
+	for {
+		var b struct {
+			ID     string `json:"id"`
+			Offset int64  `json:"offset"`
+			Done   bool   `json:"done"`
+		}
+		err := c.call(ctx, "POST", "/api/sync/upload/begin", map[string]any{"folder": folder, "path": name, "size": size, "base": base, "rev": rev}, &b)
+		if err != nil || b.Done {
+			return err
+		}
+		off := b.Offset
+		for off < size && err == nil {
+			n, rerr := f.ReadAt(buf[:min(int64(len(buf)), size-off)], off)
+			if n == 0 {
+				if rerr == nil || rerr == io.EOF {
+					return errMoved // it got shorter
+				}
+				return local(rerr)
+			}
+			var res *http.Response
+			var rd io.ReadCloser
+			res, rd, err = c.send(ctx, "POST", "/api/sync/upload/chunk?id="+b.ID+"&offset="+strconv.FormatInt(off, 10), buf[:n], map[string]string{"Content-Type": "application/octet-stream"})
+			if err != nil {
+				break
+			}
+			var env struct{ Data struct{ Offset int64 } }
+			if res.StatusCode != http.StatusOK {
+				err = readError(res, rd)
+			} else if err = json.NewDecoder(rd).Decode(&env); err == nil {
+				if env.Data.Offset <= off {
+					err = errors.New("the upload does not advance")
+				}
+				off = env.Data.Offset
+				lost = 0
+			}
+			rd.Close()
+		}
+		if err == nil {
+			err = c.call(ctx, "POST", "/api/sync/upload/finish", map[string]string{"id": b.ID}, nil)
+		}
+		if err == nil {
+			return nil
+		}
+		var e *apiError
+		if errors.As(err, &e) && e.Code == http.StatusUnprocessableEntity {
+			return errMoved // the file changed while it was read
+		}
+		// an upload this node does not know, or one that is at another place, is begun again
+		again := passing(err) || errors.As(err, &e) && (e.Code == http.StatusNotFound || e.Code == http.StatusConflict && e.Offset != nil)
+		if lost++; !again || lost >= c.tries || ctx.Err() != nil {
+			return err
+		}
+		if err := c.sleep(ctx, time.Duration(lost)*time.Second); err != nil {
+			return err
+		}
+	}
+}

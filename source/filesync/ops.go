@@ -326,6 +326,9 @@ func (f *Folder) resumeFinish(name, id string, size int64, base *string, want st
 	if errors.Is(err, ErrStale) {
 		return 0, cur, err
 	}
+	if i := strings.LastIndexByte(name, '/'); err == nil && i > 0 {
+		f.recordDirs(name[:i])
+	}
 	return n, rev, err
 }
 

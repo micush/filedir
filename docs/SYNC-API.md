@@ -1,6 +1,6 @@
 # Sync API
 
-For a program that keeps a folder on a person's computer the same as a filedir folder. It is served by the files site (the gateway addresses, HTTPS). There is no client yet.
+For a program that keeps a folder on a person's computer the same as a filedir folder. It is served by the files site (the gateway addresses, HTTPS). The client is in `source/client` (see the README).
 
 ## Signing in
 

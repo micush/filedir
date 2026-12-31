@@ -1,0 +1,293 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"filedir/client/engine"
+)
+
+type computer struct {
+	t *testing.T
+	s *engine.Syncer
+}
+
+func newComputer(t *testing.T, server, user, name, sub string, opt engine.TLSOptions) *computer {
+	t.Helper()
+	c := engine.NewClient(server, "", opt, nil)
+	if _, err := c.SignIn(context.Background(), user, "pw", name); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := engine.Setup(dir); err != nil {
+		t.Fatal(err)
+	}
+	return &computer{t, &engine.Syncer{Client: c, Pair: engine.Pair{Folder: "docs", Sub: sub, Local: dir}, StateFile: filepath.Join(t.TempDir(), "state.json"), Name: name}}
+}
+
+func (c *computer) sync() engine.Result {
+	c.t.Helper()
+	r, err := c.s.Run(context.Background())
+	if err != nil {
+		c.t.Fatalf("%s: %v (%+v)", c.s.Name, err, r)
+	}
+	return r
+}
+
+func (c *computer) write(name, data string) {
+	c.t.Helper()
+	p := filepath.Join(c.s.Pair.Local, name)
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func (c *computer) read(name string) string {
+	b, err := os.ReadFile(filepath.Join(c.s.Pair.Local, name))
+	if err != nil {
+		return "(none)"
+	}
+	return string(b)
+}
+
+func onServer(e *siteEnv, name string) string {
+	b, err := os.ReadFile(filepath.Join(e.root, name))
+	if err != nil {
+		return "(none)"
+	}
+	return string(b)
+}
+
+func TestSyncClient(t *testing.T) {
+	e := newSiteEnv(t, true)
+	a := newComputer(t, e.site.URL, "pat", "one", "", engine.TLSOptions{})
+	b := newComputer(t, e.site.URL, "pat", "two", "", engine.TLSOptions{})
+	is := func(what, got, want string) {
+		t.Helper()
+		if got != want {
+			t.Fatalf("%s: %q, want %q", what, got, want)
+		}
+	}
+	if r := a.sync(); r.Down != 2 || r.Up != 0 {
+		t.Fatalf("first: %+v", r)
+	}
+	is("downloaded", a.read("sub/b.txt"), "beta")
+	b.sync()
+	if r := a.sync(); r.Down+r.Up+r.DeletedHere+r.DeletedThere+len(r.Skipped) != 0 {
+		t.Fatalf("nothing changed: %+v", r)
+	}
+	// new, changed, deleted, and an empty file and folder, one way and on to the other computer
+	a.write("new/deep/n.txt", "new")
+	a.write("a.txt", "alpha two")
+	a.write("empty", "")
+	a.write("~$lock.docx", "x")
+	a.write("x.tmp", "x")
+	os.Remove(filepath.Join(a.s.Pair.Local, "sub", "b.txt"))
+	a.sync()
+	is("up", onServer(e, "new/deep/n.txt"), "new")
+	is("changed", onServer(e, "a.txt"), "alpha two")
+	is("empty", onServer(e, "empty"), "")
+	is("deleted", onServer(e, "sub/b.txt"), "(none)")
+	is("left out", onServer(e, "x.tmp"), "(none)")
+	is("left out", onServer(e, "~$lock.docx"), "(none)")
+	b.sync()
+	is("other new", b.read("new/deep/n.txt"), "new")
+	is("other changed", b.read("a.txt"), "alpha two")
+	is("other deleted", b.read("sub/b.txt"), "(none)")
+	if kept, _ := filepath.Glob(filepath.Join(b.s.Pair.Local, ".filedir-sync", "trash", "*", "a.txt")); len(kept) != 1 {
+		t.Fatalf("the replaced file in the trash: %v", kept)
+	}
+
+	// both change the same file: both versions are kept
+	a.write("a.txt", "from one")
+	b.write("a.txt", "from two!")
+	a.sync()
+	r := b.sync()
+	if len(r.Conflicts) != 1 {
+		t.Fatalf("conflict: %+v", r)
+	}
+	is("server's here", b.read("a.txt"), "from one")
+	is("ours kept", b.read(r.Conflicts[0]), "from two!")
+	b.sync()
+	a.sync()
+	is("the copy travels", a.read(r.Conflicts[0]), "from two!")
+	is("the first stands", onServer(e, "a.txt"), "from one")
+
+	// an edit beats a deletion, whichever side syncs first
+	os.Remove(filepath.Join(a.s.Pair.Local, "a.txt"))
+	b.write("a.txt", "still wanted")
+	b.sync()
+	a.sync()
+	is("edit wins", a.read("a.txt"), "still wanted")
+	os.Remove(filepath.Join(b.s.Pair.Local, "a.txt"))
+	b.sync()
+	a.write("a.txt", "edited while deleted")
+	a.sync()
+	is("edit wins again", onServer(e, "a.txt"), "edited while deleted")
+
+	// folders go, deepest first
+	os.RemoveAll(filepath.Join(a.s.Pair.Local, "new"))
+	a.sync()
+	is("folder gone", onServer(e, "new/deep/n.txt"), "(none)")
+	if _, err := os.Stat(filepath.Join(e.root, "new")); !os.IsNotExist(err) {
+		t.Fatal("the folder stayed on the server")
+	}
+	b.sync()
+	if _, err := os.Stat(filepath.Join(b.s.Pair.Local, "new")); !os.IsNotExist(err) {
+		t.Fatal("the folder stayed on the other computer")
+	}
+
+	// one subfolder only
+	sub := newComputer(t, e.site.URL, "pat", "three", "sub", engine.TLSOptions{})
+	a.write("sub/c.txt", "in sub")
+	a.sync()
+	sub.sync()
+	is("sub", sub.read("c.txt"), "in sub")
+	is("nothing else", sub.read("a.txt"), "(none)")
+	sub.write("d.txt", "from three")
+	sub.sync()
+	is("into sub", onServer(e, "sub/d.txt"), "from three")
+
+	// read-only
+	ro := newComputer(t, e.site.URL, "rita", "ro", "", engine.TLSOptions{})
+	ro.sync()
+	ro.write("mine.txt", "mine")
+	if r := ro.sync(); len(r.Skipped) != 1 || onServer(e, "mine.txt") != "(none)" {
+		t.Fatalf("read-only: %+v", r)
+	}
+
+	// most of the files gone at once: nothing happens without a say-so; a missing folder is never a deletion
+	for i := range 20 {
+		a.write("many/"+strings.Repeat("m", i+1), "x")
+	}
+	a.sync()
+	os.RemoveAll(filepath.Join(a.s.Pair.Local, "many"))
+	if _, err := a.s.Run(context.Background()); !errors.Is(err, engine.ErrMassDelete) {
+		t.Fatalf("mass delete: %v", err)
+	}
+	is("kept", onServer(e, "many/m"), "x")
+	a.s.AllowDeletes = true
+	a.sync()
+	is("allowed", onServer(e, "many/m"), "(none)")
+	os.RemoveAll(filepath.Join(a.s.Pair.Local, ".filedir-sync"))
+	if _, err := a.s.Run(context.Background()); !errors.Is(err, engine.ErrNoFolder) {
+		t.Fatalf("no marker: %v", err)
+	}
+}
+
+// cutter breaks connections: a request now and then is lost on the way in or its answer on the way out, and a big
+// answer stops in the middle.
+type cutter struct {
+	proxy  *httputil.ReverseProxy
+	on     atomic.Bool
+	cuts   atomic.Int64
+	budget int64
+}
+
+type cutWriter struct {
+	http.ResponseWriter
+	left int
+}
+
+func (w *cutWriter) Write(p []byte) (int, error) {
+	if len(p) > w.left {
+		w.ResponseWriter.Write(p[:w.left])
+		w.ResponseWriter.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}
+	w.left -= len(p)
+	return w.ResponseWriter.Write(p)
+}
+
+func (c *cutter) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
+	if !c.on.Load() || r.URL.Path == "/api/sync/token" {
+		c.proxy.ServeHTTP(rw, r)
+		return
+	}
+	n := c.cuts.Add(1)
+	switch {
+	case r.URL.Path == "/api/sync/file":
+		c.proxy.ServeHTTP(&cutWriter{rw, 700_000}, r)
+	case n%5 == 2: // never arrives
+		panic(http.ErrAbortHandler)
+	case n%5 == 4: // done, and the answer is lost
+		c.proxy.ServeHTTP(httptest.NewRecorder(), r)
+		panic(http.ErrAbortHandler)
+	default:
+		c.proxy.ServeHTTP(rw, r)
+	}
+}
+
+func TestSyncClientBadNetwork(t *testing.T) {
+	e := newSiteEnv(t, true)
+	u, _ := url.Parse(e.site.URL)
+	cut := &cutter{proxy: &httputil.ReverseProxy{Rewrite: func(p *httputil.ProxyRequest) { p.SetURL(u); p.Out.Host = p.In.Host }}}
+	front := httptest.NewTLSServer(cut)
+	defer front.Close()
+
+	// its certificate is nobody's: refused, then accepted by its fingerprint, or with checking off
+	ctx := context.Background()
+	if _, err := engine.NewClient(front.URL, "", engine.TLSOptions{}, nil).SignIn(ctx, "pat", "pw", "x"); err == nil {
+		t.Fatal("an unknown certificate was accepted")
+	}
+	pin, trusted, err := engine.ServerCert(ctx, front.URL)
+	if err != nil || trusted || len(pin) != 64 {
+		t.Fatalf("certificate: %v %v %q", err, trusted, pin)
+	}
+	if _, err := engine.NewClient(front.URL, "", engine.TLSOptions{Pin: strings.Repeat("0", 64)}, nil).SignIn(ctx, "pat", "pw", "x"); err == nil {
+		t.Fatal("another certificate than the pinned one was accepted")
+	}
+	a := newComputer(t, front.URL, "pat", "one", "", engine.TLSOptions{Pin: pin})
+	b := newComputer(t, front.URL, "pat", "two", "", engine.TLSOptions{Insecure: true})
+	a.sync()
+	b.sync()
+	big := make([]byte, 5<<20)
+	rand.NewChaCha8([32]byte{1}).Read(big)
+	a.write("big.bin", string(big))
+	for i := range 8 {
+		a.write("f"+string(rune('0'+i)), strings.Repeat("y", i+1))
+	}
+	cut.on.Store(true)
+	settle := func(c *computer) {
+		t.Helper()
+		for range 6 {
+			r, err := c.s.Run(ctx)
+			if err != nil {
+				t.Log(c.s.Name, "pass:", err)
+				continue
+			}
+			if len(r.Conflicts) != 0 {
+				t.Fatalf("a retry made a conflict: %v", r.Conflicts)
+			}
+			if len(r.Skipped) == 0 {
+				return
+			}
+			t.Log(c.s.Name, "skipped:", r.Skipped)
+		}
+		t.Fatal("did not settle")
+	}
+	settle(a)
+	settle(b)
+	cut.on.Store(false)
+	got, _ := os.ReadFile(filepath.Join(b.s.Pair.Local, "big.bin"))
+	if len(got) != len(big) || string(got) != string(big) {
+		t.Fatalf("big file: %d bytes of %d", len(got), len(big))
+	}
+	for i := range 8 {
+		if b.read("f"+string(rune('0'+i))) != strings.Repeat("y", i+1) {
+			t.Fatalf("file %d", i)
+		}
+	}
+	t.Logf("%d requests through the bad line", cut.cuts.Load())
+}

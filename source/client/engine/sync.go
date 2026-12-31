@@ -1,0 +1,746 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Three things are compared for every path: what is on this computer, what the server has, and what both had when
+// they last agreed.  Whatever differs from the last agreement has changed.  One side changed: the other takes it over.
+// Both changed, differently: both are kept, this computer's under another name.  A deletion on one side does not win
+// over an edit on the other.  Nothing is destroyed here: what a sync replaces or removes goes to the trash folder.
+
+const (
+	metaDir    = ".filedir-sync" // in the synced folder: the marker, the trash and partial downloads
+	markerFile = "marker"
+)
+
+// Pair is one folder on the server (or a subfolder of it) and the directory here that mirrors it.
+type Pair struct {
+	Folder string `json:"folder"`
+	Sub    string `json:"sub,omitempty"`
+	Local  string `json:"local"`
+}
+
+// seen is a file as both sides last agreed on it, with what its copy here looked like then.
+type seen struct {
+	Rev   string `json:"r"`
+	Size  int64  `json:"s,omitempty"`
+	ModNs int64  `json:"m,omitempty"`
+}
+
+type state struct {
+	ID     string            `json:"id"` // the marker's: a state is only good for the directory it was made with
+	Cursor string            `json:"cursor,omitempty"`
+	Remote map[string]string `json:"remote"` // what the server has ("" deleted)
+	Base   map[string]seen   `json:"base"`
+}
+
+// Result is what a pass did.
+type Result struct {
+	Up, Down, DeletedHere, DeletedThere int
+	Conflicts                           []string // the names this computer's versions were kept under
+	Skipped                             []string // what could not be synced, and why
+}
+
+// ErrMassDelete: the pass would remove most of the files.  It does nothing until it is run with AllowDeletes.
+var ErrMassDelete = errors.New("this would delete most of the files; nothing was done")
+
+// ErrNoFolder: the directory is not the one that was set up (not mounted, moved, emptied).
+var ErrNoFolder = errors.New("the folder here is not there; nothing was done")
+
+// Syncer keeps one pair.
+type Syncer struct {
+	Client       *Client
+	Pair         Pair
+	StateFile    string // outside the synced folder
+	AllowDeletes bool
+	Name         string // this computer, for the names of conflict copies
+
+	st      state
+	ro      bool
+	ignore  []string
+	maxSize int64
+	res     Result
+}
+
+// Setup makes the directory and its marker, once, when the pair is added.
+func Setup(local string) error {
+	if err := os.MkdirAll(filepath.Join(local, metaDir), 0o700); err != nil {
+		return err
+	}
+	p := filepath.Join(local, metaDir, markerFile)
+	if _, err := os.Stat(p); err == nil {
+		return nil
+	}
+	return os.WriteFile(p, []byte(strconvNow()), 0o600)
+}
+
+func strconvNow() string { return fmt.Sprintf("%x", time.Now().UnixNano()) }
+
+func (s *Syncer) load() error {
+	id, err := os.ReadFile(filepath.Join(s.Pair.Local, metaDir, markerFile))
+	if err != nil || len(id) == 0 {
+		return ErrNoFolder
+	}
+	s.st = state{}
+	b, err := os.ReadFile(s.StateFile)
+	switch {
+	case os.IsNotExist(err):
+	case err != nil:
+		return err
+	default:
+		if err := json.Unmarshal(b, &s.st); err != nil {
+			return fmt.Errorf("%s cannot be read: %w", s.StateFile, err)
+		}
+	}
+	if s.st.ID != string(id) { // a new or another directory: nothing has been agreed, so nothing is taken for deleted
+		s.st = state{ID: string(id)}
+	}
+	if s.st.Remote == nil {
+		s.st.Remote = map[string]string{}
+	}
+	if s.st.Base == nil {
+		s.st.Base = map[string]seen{}
+	}
+	return nil
+}
+
+func (s *Syncer) save() error {
+	b, err := json.Marshal(s.st)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(s.StateFile), 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(s.StateFile), "state-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), s.StateFile)
+}
+
+// fetchRemote brings s.st.Remote up to date from the change feed.
+func (s *Syncer) fetchRemote(ctx context.Context) error {
+	cursor := s.st.Cursor
+	remote := s.st.Remote
+	copied := false
+	for {
+		p, err := s.Client.changes(ctx, s.Pair.Folder, s.Pair.Sub, cursor)
+		if err != nil {
+			return err
+		}
+		if p.Reset && !copied {
+			// the whole list comes anew.  What it does not mention is unknown, not deleted: a node that is still
+			// catching up lacks files.
+			remote, copied = map[string]string{}, true
+		}
+		for _, e := range p.Entries {
+			name := e.Name
+			if s.Pair.Sub != "" {
+				if name == s.Pair.Sub {
+					continue
+				}
+				name = strings.TrimPrefix(name, s.Pair.Sub+"/")
+			}
+			switch {
+			case e.Deleted:
+				remote[name] = revNone
+			case e.Dir:
+				remote[name] = revDir
+			default:
+				remote[name] = e.Rev
+			}
+		}
+		cursor = p.Cursor
+		if !p.More {
+			s.st.Remote, s.st.Cursor = remote, cursor
+			return nil
+		}
+	}
+}
+
+// badName says why a name from the server cannot be a file here.  The server is not trusted with where files go.
+func badName(name string) string {
+	if name == "" || path.Clean(name) != name || !filepath.IsLocal(filepath.FromSlash(name)) || strings.ContainsAny(name, "\\\x00") {
+		return "not a name inside the folder"
+	}
+	for _, part := range strings.Split(name, "/") {
+		if strings.EqualFold(part, metaDir) || part == ".." || part == "." {
+			return "a reserved name"
+		}
+		if runtime.GOOS == "windows" {
+			base, _, _ := strings.Cut(strings.ToUpper(part), ".")
+			reserved := base == "CON" || base == "PRN" || base == "AUX" || base == "NUL" ||
+				len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && base[3] >= '1' && base[3] <= '9'
+			if reserved || strings.ContainsAny(part, `<>:"|?*`) || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
+				return "not a name Windows allows"
+			}
+		}
+	}
+	return ""
+}
+
+// leftOut says a name is not synced: the server's ignore patterns, and what programs and systems leave lying about.
+func (s *Syncer) leftOut(name string, dir bool) bool {
+	parts := strings.Split(name, "/")
+	for i := range parts {
+		isDir := dir || i < len(parts)-1
+		base := parts[i]
+		if base == metaDir || base == ".filedir" || base == ".DS_Store" || base == "Thumbs.db" || base == "desktop.ini" ||
+			strings.HasPrefix(base, "~$") || strings.HasPrefix(base, ".~lock.") || strings.HasPrefix(base, ".wordcraft-save-") {
+			return true
+		}
+		full := strings.Join(parts[:i+1], "/")
+		if s.Pair.Sub != "" {
+			full = s.Pair.Sub + "/" + full
+		}
+		for _, p := range s.ignore {
+			dirOnly := strings.HasSuffix(p, "/")
+			p = strings.TrimSuffix(p, "/")
+			if dirOnly && !isDir {
+				continue
+			}
+			if ok, _ := path.Match(p, full); ok {
+				return true
+			}
+			if ok, _ := path.Match(p, base); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// scan reads the directory: name to what is there.  A file whose size and time are as last agreed is not read again.
+func (s *Syncer) scan() (map[string]seen, map[string]bool, error) {
+	here := map[string]seen{}
+	blind := map[string]bool{} // could not be read: left entirely alone
+	err := filepath.WalkDir(s.Pair.Local, func(p string, d fs.DirEntry, werr error) error {
+		rel, _ := filepath.Rel(s.Pair.Local, p)
+		rel = filepath.ToSlash(rel)
+		if rel == "." {
+			return werr
+		}
+		if s.leftOut(rel, d != nil && d.IsDir()) {
+			if d != nil && d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if werr != nil {
+			blind[rel] = true
+			s.skip(rel, werr.Error())
+			if d != nil && d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			here[rel] = seen{Rev: revDir}
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			blind[rel] = true
+			s.skip(rel, "not a plain file")
+			return nil
+		}
+		if b, ok := s.st.Base[rel]; ok && b.Rev != revDir && b.Size == info.Size() && b.ModNs == info.ModTime().UnixNano() {
+			here[rel] = b
+			return nil
+		}
+		rev, st, err := revOfFile(p)
+		if err != nil {
+			blind[rel] = true
+			s.skip(rel, err.Error())
+			return nil
+		}
+		here[rel] = seen{rev, st.Size(), st.ModTime().UnixNano()}
+		return nil
+	})
+	return here, blind, err
+}
+
+func (s *Syncer) skip(name, why string) { s.res.Skipped = append(s.res.Skipped, name+": "+why) }
+
+type action int
+
+const (
+	actNone action = iota
+	actAgree
+	actDownload
+	actDeleteHere
+	actUpload
+	actDeleteThere
+	actConflict
+)
+
+// decide compares the three.  known says the server has spoken of the name.
+func decide(here, there, base string, known bool) action {
+	if !known {
+		there = revNone
+		if here == base { // the server no longer mentions it and did not say deleted: offered again, not removed
+			base = revNone
+		}
+	}
+	switch {
+	case here == there:
+		if here == base {
+			return actNone
+		}
+		return actAgree
+	case here == base:
+		if there == revNone {
+			return actDeleteHere
+		}
+		return actDownload
+	case there == base:
+		if here == revNone {
+			return actDeleteThere
+		}
+		return actUpload
+	case here == revNone:
+		return actDownload // deleted here, edited there
+	case there == revNone:
+		return actUpload // edited here, deleted there
+	}
+	return actConflict
+}
+
+type step struct {
+	name        string
+	act         action
+	here        seen
+	there, base string
+}
+
+// Run makes one pass.
+func (s *Syncer) Run(ctx context.Context) (Result, error) {
+	s.res = Result{}
+	if err := s.load(); err != nil {
+		return s.res, err
+	}
+	s.emptyTrash()
+	folders, ro, err := s.Client.Folders(ctx)
+	if err != nil {
+		return s.res, err
+	}
+	found := false
+	for _, f := range folders {
+		if f.ID == s.Pair.Folder {
+			found, s.ignore, s.maxSize = true, f.Ignore, int64(f.MaxFileMB)<<20
+		}
+	}
+	if !found {
+		return s.res, fmt.Errorf("the server has no folder %q", s.Pair.Folder)
+	}
+	s.ro = ro
+	if err := s.fetchRemote(ctx); err != nil {
+		return s.res, err
+	}
+	here, blind, err := s.scan()
+	if err != nil {
+		return s.res, err
+	}
+	names := map[string]bool{}
+	for n := range here {
+		names[n] = true
+	}
+	for n := range s.st.Base {
+		names[n] = true
+	}
+	for n, r := range s.st.Remote {
+		if r != revNone {
+			names[n] = true
+		}
+	}
+	folded := map[string]string{} // Windows and macOS take names that differ in case for one file
+	var steps []step
+	removals, files := 0, 0
+	for _, n := range sortedKeys(names) {
+		if blind[n] || underBlind(n, blind) {
+			continue
+		}
+		if why := badName(n); why != "" {
+			s.skip(n, why)
+			continue
+		}
+		base := s.st.Base[n]
+		there, known := s.st.Remote[n]
+		if s.leftOut(n, base.Rev == revDir || there == revDir) {
+			continue
+		}
+		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+			if there != revNone || here[n].Rev != "" {
+				k := strings.ToLower(n)
+				if other, ok := folded[k]; ok {
+					s.skip(n, "differs only in capitals from "+other)
+					continue
+				}
+				folded[k] = n
+			}
+		}
+		st := step{n, decide(here[n].Rev, there, base.Rev, known), here[n], there, base.Rev}
+		if base.Rev != "" && base.Rev != revDir {
+			files++
+		}
+		if (st.act == actDeleteHere || st.act == actDeleteThere) && base.Rev != revDir {
+			removals++
+		}
+		if st.act != actNone {
+			steps = append(steps, st)
+		}
+	}
+	if !s.AllowDeletes && removals > 10 && removals*2 > files {
+		return s.res, fmt.Errorf("%w (%d of %d)", ErrMassDelete, removals, files)
+	}
+	// deletions last and deepest first, so that a folder is empty when its turn comes; the rest from the top down
+	isDel := func(a action) bool { return a == actDeleteHere || a == actDeleteThere }
+	sort.SliceStable(steps, func(i, j int) bool {
+		a, b := steps[i], steps[j]
+		if isDel(a.act) != isDel(b.act) {
+			return !isDel(a.act)
+		}
+		if isDel(a.act) {
+			return strings.Count(a.name, "/") > strings.Count(b.name, "/")
+		}
+		return false
+	})
+	last := time.Now()
+	var firstErr error
+	for _, st := range steps {
+		if ctx.Err() != nil {
+			firstErr = ctx.Err()
+			break
+		}
+		if err := s.do(ctx, st); err != nil {
+			switch {
+			case errors.Is(err, errMoved) || isConflict(err):
+				s.skip(st.name, "it changed meanwhile; the next pass takes it")
+			case errors.Is(err, ErrSignIn) || passing(err):
+				firstErr = err // the network or the sign-in: no point going on
+			default:
+				s.skip(st.name, err.Error())
+			}
+			if firstErr != nil {
+				break
+			}
+		}
+		if time.Since(last) > 5*time.Second {
+			last = time.Now()
+			if err := s.save(); err != nil {
+				return s.res, err
+			}
+		}
+	}
+	if err := s.save(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	return s.res, firstErr
+}
+
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func underBlind(name string, blind map[string]bool) bool {
+	for i := range name {
+		if name[i] == '/' && blind[name[:i]] {
+			return true
+		}
+	}
+	return false
+}
+
+// disk is the path of a name, after checking that no directory on the way is a link that leads elsewhere.
+func (s *Syncer) disk(name string) (string, error) {
+	p := s.Pair.Local
+	parts := strings.Split(name, "/")
+	for i, part := range parts {
+		p = filepath.Join(p, part)
+		if i == len(parts)-1 {
+			break
+		}
+		st, err := os.Lstat(p)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", local(err)
+		}
+		if !st.IsDir() {
+			return "", local(fmt.Errorf("%s is in the way", part))
+		}
+	}
+	return p, nil
+}
+
+// untouched says what is at p is still what the scan saw.
+func untouched(p string, was seen) bool {
+	st, err := os.Lstat(p)
+	switch {
+	case was.Rev == revNone:
+		return os.IsNotExist(err)
+	case err != nil:
+		return false
+	case was.Rev == revDir:
+		return st.IsDir()
+	}
+	return st.Mode().IsRegular() && st.Size() == was.Size && st.ModTime().UnixNano() == was.ModNs
+}
+
+// trash moves what is at p into the pair's trash.
+func (s *Syncer) trash(name, p string) error {
+	dst := filepath.Join(s.Pair.Local, metaDir, "trash", time.Now().Format("20060102-150405.000000"), filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return local(err)
+	}
+	if err := os.Rename(p, dst); err != nil {
+		return local(err)
+	}
+	return nil
+}
+
+// onlyLeftOut says a folder holds nothing but files that are not synced.
+func (s *Syncer) onlyLeftOut(p, name string) bool {
+	ents, err := os.ReadDir(p)
+	if err != nil {
+		return false
+	}
+	for _, e := range ents {
+		if !s.leftOut(name+"/"+e.Name(), e.IsDir()) {
+			return false
+		}
+	}
+	return true
+}
+
+// emptyTrash removes what has been in the trash for 30 days.
+func (s *Syncer) emptyTrash() {
+	d := filepath.Join(s.Pair.Local, metaDir, "trash")
+	ents, err := os.ReadDir(d)
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		when, err := time.ParseInLocation("20060102-150405.000000", e.Name(), time.Local)
+		if err == nil && time.Since(when) > 30*24*time.Hour {
+			os.RemoveAll(filepath.Join(d, e.Name()))
+		}
+	}
+}
+
+func (s *Syncer) remoteName(n string) string {
+	if s.Pair.Sub == "" {
+		return n
+	}
+	return s.Pair.Sub + "/" + n
+}
+
+func (s *Syncer) do(ctx context.Context, st step) error {
+	p, err := s.disk(st.name)
+	if err != nil {
+		return err
+	}
+	folder, remote := s.Pair.Folder, s.remoteName(st.name)
+	agree := func(v seen) {
+		if v.Rev == revNone {
+			delete(s.st.Base, st.name)
+		} else {
+			s.st.Base[st.name] = v
+		}
+		s.st.Remote[st.name] = v.Rev
+		if v.Rev == revNone {
+			return
+		}
+		// a file or folder that both sides have means both have the folders above it
+		for d := path.Dir(st.name); d != "."; d = path.Dir(d) {
+			s.st.Base[d], s.st.Remote[d] = seen{Rev: revDir}, revDir
+		}
+	}
+	switch st.act {
+	case actAgree:
+		agree(st.here)
+	case actDownload:
+		return s.take(ctx, st, p, agree)
+	case actDeleteHere:
+		if !untouched(p, st.here) {
+			return errMoved
+		}
+		if st.here.Rev == revDir {
+			if err := os.Remove(p); err != nil { // only when empty
+				if !s.onlyLeftOut(p, st.name) {
+					s.skip(st.name, "deleted on the server; kept here because it is not empty")
+					return nil
+				}
+				if err := s.trash(st.name, p); err != nil {
+					return err
+				}
+			}
+		} else if err := s.trash(st.name, p); err != nil {
+			return err
+		}
+		s.res.DeletedHere++
+		agree(seen{})
+	case actDeleteThere:
+		if s.ro {
+			s.skip(st.name, "deleted here; this account may only read")
+			return nil
+		}
+		err := s.Client.call(ctx, "POST", "/api/sync/delete", map[string]string{"folder": folder, "path": remote, "base": st.there}, nil)
+		if err != nil {
+			return err
+		}
+		s.res.DeletedThere++
+		agree(seen{})
+	case actUpload:
+		base := st.there
+		if _, known := s.st.Remote[st.name]; !known {
+			base = revNone
+		}
+		return s.give(ctx, st, p, base, agree)
+	case actConflict:
+		if st.here.Rev == revDir || st.there == revDir {
+			s.skip(st.name, "a file on one side and a folder on the other; rename one of them")
+			return nil
+		}
+		if !untouched(p, st.here) {
+			return errMoved
+		}
+		ext := filepath.Ext(p)
+		kept := fmt.Sprintf("%s (conflict %s %s)%s", strings.TrimSuffix(p, ext), safeName(s.Name), time.Now().Format("2006-01-02 150405"), ext)
+		if err := os.Rename(p, kept); err != nil {
+			return local(err)
+		}
+		rel, _ := filepath.Rel(s.Pair.Local, kept)
+		s.res.Conflicts = append(s.res.Conflicts, filepath.ToSlash(rel))
+		st.here = seen{}
+		return s.take(ctx, st, p, agree) // the copy kept here goes up in the next pass
+	}
+	return nil
+}
+
+func safeName(n string) string {
+	return strings.Map(func(r rune) rune {
+		if strings.ContainsRune(`<>:"/\|?*`, r) || r < 32 {
+			return '-'
+		}
+		return r
+	}, n)
+}
+
+// take brings the server's version to p.
+func (s *Syncer) take(ctx context.Context, st step, p string, agree func(seen)) error {
+	if st.there == revDir {
+		if st.here.Rev != revNone && st.here.Rev != revDir {
+			if !untouched(p, st.here) {
+				return errMoved
+			}
+			if err := s.trash(st.name, p); err != nil {
+				return err
+			}
+		}
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			return local(err)
+		}
+		agree(seen{Rev: revDir})
+		return nil
+	}
+	if st.here.Rev == revDir {
+		s.skip(st.name, "a folder here and a file on the server; rename the folder")
+		return nil
+	}
+	tmp := filepath.Join(s.Pair.Local, metaDir, "tmp")
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		return local(err)
+	}
+	if len(st.there) != 64 || strings.Trim(st.there, "0123456789abcdef") != "" {
+		return errors.New("the server sent something that is not a revision")
+	}
+	part := filepath.Join(tmp, st.there+".part")
+	if err := s.Client.download(ctx, s.Pair.Folder, s.remoteName(st.name), st.there, part); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return local(err)
+	}
+	if !untouched(p, st.here) { // edited while the download ran
+		return errMoved
+	}
+	mode := os.FileMode(0o644)
+	if st.here.Rev != revNone {
+		if old, err := os.Lstat(p); err == nil {
+			mode = old.Mode().Perm()
+		}
+		if err := s.trash(st.name, p); err != nil {
+			return err
+		}
+	}
+	os.Chmod(part, mode)
+	if err := os.Rename(part, p); err != nil {
+		return local(err)
+	}
+	info, err := os.Lstat(p)
+	if err != nil {
+		return local(err)
+	}
+	s.res.Down++
+	agree(seen{st.there, info.Size(), info.ModTime().UnixNano()})
+	return nil
+}
+
+// give sends what is at p to the server.
+func (s *Syncer) give(ctx context.Context, st step, p, base string, agree func(seen)) error {
+	if s.ro {
+		s.skip(st.name, "changed here; this account may only read")
+		return nil
+	}
+	if st.here.Rev == revDir {
+		if err := s.Client.call(ctx, "POST", "/api/sync/mkdir", map[string]string{"folder": s.Pair.Folder, "path": s.remoteName(st.name)}, nil); err != nil {
+			return err
+		}
+		agree(seen{Rev: revDir})
+		return nil
+	}
+	if s.maxSize > 0 && st.here.Size > s.maxSize {
+		s.skip(st.name, "larger than the folder allows")
+		return nil
+	}
+	if !untouched(p, st.here) {
+		return errMoved
+	}
+	if err := s.Client.upload(ctx, s.Pair.Folder, s.remoteName(st.name), p, st.here.Size, base, st.here.Rev); err != nil {
+		return err
+	}
+	s.res.Up++
+	agree(st.here)
+	return nil
+}

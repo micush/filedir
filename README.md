@@ -121,7 +121,17 @@ Properties gives a file and a folder the same facts. For a folder, the size is e
 
 **Quick change detection.** A change made on a node's disk is noticed within about a second (inotify), and the other nodes are told right away. A scan every 30 seconds remains as a safety net.
 
-**Sync API.** The files site serves what a sync program on a person's computer needs, under `/api/sync/`: see [docs/SYNC-API.md](docs/SYNC-API.md). There is no client program yet.
+**Sync client.** `filedir-sync` keeps a folder on a Windows, macOS or Linux computer the same as a filedir folder. So far it is a command; native apps are to follow. Build it in `source/` (set `GOOS` to `windows` or `darwin` for those):
+
+```
+go build -o filedir-sync ./client/filedirsync
+./filedir-sync login --server https://files.example.com --user pat
+./filedir-sync folders
+./filedir-sync add --folder docs --local ~/docs
+./filedir-sync watch
+```
+
+A certificate this computer does not know is shown at sign-in; accept it and only that certificate is trusted from then on. `--insecure` switches the check off altogether, which lets anyone who can intercept the connection read the password. `--sub PATH` syncs one subfolder. When both sides changed a file, the server's version keeps the name and yours is kept beside it as a conflict copy. What a sync replaces or removes here goes to `.filedir-sync/trash` in the folder for 30 days. Do not delete `.filedir-sync`: without it the folder is not synced. The API it uses is in [docs/SYNC-API.md](docs/SYNC-API.md).
 
 **WebDAV.** The files site also speaks WebDAV at `/dav/`, so you can mount it as a network drive in Windows or Finder, or use it with rclone. It uses the same sign-in and groups as the Files page. A file the ignore patterns cover can still be written, read, deleted and renamed by its name over WebDAV, so that programs which save through a temporary file (such as `*.tmp`) work; it is not listed and does not reach the other nodes.
 

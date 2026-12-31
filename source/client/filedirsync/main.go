@@ -1,0 +1,222 @@
+// filedir-sync keeps folders on this computer the same as filedir folders.  This is the plain command; the native
+// interfaces use the same engine.
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"filedir/client/engine"
+)
+
+const usage = `filedir-sync [--dir DIR] COMMAND
+  login --server https://HOST --user NAME [--insecure]   sign in (the password is read from standard input)
+  folders                                               list the server's folders
+  add --folder ID [--sub PATH] --local DIR              sync a folder, or a subfolder of it, to DIR
+  remove --local DIR                                    stop syncing DIR (nothing is deleted)
+  sync [--allow-deletes]                                one pass over every folder
+  watch [--every 30s]                                   keep syncing
+  logout                                                take the sign-in back
+`
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := run(ctx, os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "filedir-sync:", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string) error {
+	def, _ := engine.DefaultDir()
+	top := flag.NewFlagSet("filedir-sync", flag.ContinueOnError)
+	dir := top.String("dir", def, "where the client keeps its settings")
+	top.Usage = func() { fmt.Fprint(os.Stderr, usage) }
+	if err := top.Parse(args); err != nil {
+		return err
+	}
+	if top.NArg() == 0 {
+		top.Usage()
+		return errors.New("no command")
+	}
+	cfg, err := engine.LoadConfig(*dir)
+	if err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet(top.Arg(0), flag.ContinueOnError)
+	server := fs.String("server", cfg.Server, "server address")
+	user := fs.String("user", cfg.User, "user name")
+	insecure := fs.Bool("insecure", false, "do not check the server's certificate")
+	folder := fs.String("folder", "", "folder id")
+	sub := fs.String("sub", "", "subfolder")
+	dest := fs.String("local", "", "directory on this computer")
+	allow := fs.Bool("allow-deletes", false, "go on although most files would be deleted")
+	every := fs.Duration("every", 30*time.Second, "time between passes")
+	if err := fs.Parse(top.Args()[1:]); err != nil {
+		return err
+	}
+	in := bufio.NewReader(os.Stdin)
+	line := func(prompt string) string {
+		fmt.Fprint(os.Stderr, prompt)
+		s, _ := in.ReadString('\n')
+		return strings.TrimRight(s, "\r\n")
+	}
+	switch top.Arg(0) {
+	case "login":
+		if *server == "" || *user == "" {
+			return errors.New("login needs --server and --user")
+		}
+		if !strings.HasPrefix(*server, "https://") {
+			return errors.New("the server address starts with https://")
+		}
+		opt := engine.TLSOptions{Insecure: *insecure}
+		if *insecure {
+			fmt.Fprintln(os.Stderr, "Warning: the certificate is not checked. Whoever can intercept the connection can read your password.")
+		}
+		if !*insecure {
+			pin, trusted, err := engine.ServerCert(ctx, *server)
+			if err != nil {
+				return err
+			}
+			if !trusted {
+				if cfg.TLS.Pin == pin && cfg.Server == *server {
+					opt.Pin = pin
+				} else {
+					fmt.Fprintf(os.Stderr, "The server's certificate is not signed by an authority this computer knows.\nSHA-256: %s\nCompare it with the one filedir shows before you accept it.\n", pin)
+					if line("Trust this certificate? [y/N] ") != "y" {
+						return errors.New("not accepted")
+					}
+					opt.Pin = pin
+				}
+			}
+		}
+		if cfg.Server != "" && cfg.Server != *server && len(cfg.Pairs) > 0 {
+			return errors.New("folders of another server are set up; remove them first")
+		}
+		cfg.Server, cfg.User, cfg.TLS = *server, *user, opt
+		host, _ := os.Hostname()
+		echo(false) // Windows has no stty: the password shows there as it is typed
+		password := line("Password: ")
+		echo(true)
+		fmt.Fprintln(os.Stderr)
+		ro, err := cfg.Client().SignIn(ctx, *user, password, host)
+		if err != nil {
+			return err
+		}
+		if ro {
+			fmt.Println("Signed in. This account can only read.")
+		} else {
+			fmt.Println("Signed in.")
+		}
+		return cfg.Save()
+	case "logout":
+		err := cfg.Client().SignOut(ctx)
+		cfg.Token = ""
+		if serr := cfg.Save(); err == nil {
+			err = serr
+		}
+		return err
+	case "folders":
+		list, _, err := cfg.Client().Folders(ctx)
+		for _, f := range list {
+			fmt.Println(f.ID)
+		}
+		return err
+	case "add":
+		if *folder == "" || *dest == "" {
+			return errors.New("add needs --folder and --local")
+		}
+		abs, err := filepath.Abs(*dest)
+		if err != nil {
+			return err
+		}
+		for _, p := range cfg.Pairs {
+			if within(abs, p.Local) || within(p.Local, abs) {
+				return fmt.Errorf("%s is already synced", p.Local)
+			}
+		}
+		if err := engine.Setup(abs); err != nil {
+			return err
+		}
+		cfg.Pairs = append(cfg.Pairs, engine.Pair{Folder: *folder, Sub: strings.Trim(*sub, "/"), Local: abs})
+		return cfg.Save()
+	case "remove":
+		abs, _ := filepath.Abs(*dest)
+		for i, p := range cfg.Pairs {
+			if p.Local == abs {
+				os.Remove(cfg.StateFile(p))
+				cfg.Pairs = append(cfg.Pairs[:i], cfg.Pairs[i+1:]...)
+				return cfg.Save()
+			}
+		}
+		return errors.New("that directory is not synced")
+	case "sync", "watch":
+		if cfg.Token == "" {
+			return errors.New("sign in first (login)")
+		}
+		client := cfg.Client()
+		host, _ := os.Hostname()
+		for {
+			var failed error
+			for _, p := range cfg.Pairs {
+				s := &engine.Syncer{Client: client, Pair: p, StateFile: cfg.StateFile(p), AllowDeletes: *allow, Name: host}
+				res, err := s.Run(ctx)
+				report(p, res)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "%s: %v\n", p.Local, err)
+					failed = errors.New("not everything was synced")
+					if errors.Is(err, engine.ErrSignIn) {
+						return err
+					}
+				}
+			}
+			if top.Arg(0) == "sync" {
+				return failed
+			}
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(max(*every, 5*time.Second)):
+			}
+		}
+	}
+	top.Usage()
+	return fmt.Errorf("unknown command %q", top.Arg(0))
+}
+
+func echo(on bool) {
+	arg := "-echo"
+	if on {
+		arg = "echo"
+	}
+	cmd := exec.Command("stty", arg)
+	cmd.Stdin = os.Stdin
+	cmd.Run()
+}
+
+func within(a, b string) bool {
+	rel, err := filepath.Rel(b, a)
+	return err == nil && (rel == "." || filepath.IsLocal(rel))
+}
+
+func report(p engine.Pair, r engine.Result) {
+	if r.Up+r.Down+r.DeletedHere+r.DeletedThere > 0 {
+		fmt.Printf("%s: %d sent, %d received, %d deleted here, %d deleted on the server\n", p.Local, r.Up, r.Down, r.DeletedHere, r.DeletedThere)
+	}
+	for _, n := range r.Conflicts {
+		fmt.Printf("%s: changed on both sides, your version kept as %s\n", p.Local, n)
+	}
+	for _, n := range r.Skipped {
+		fmt.Printf("%s: skipped %s\n", p.Local, n)
+	}
+}

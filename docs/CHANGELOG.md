@@ -1,5 +1,26 @@
 # Changelog
 
+## [v148] - 2026-12-31 — Sync client: the engine, as a command
+
+### Added
+- `filedir-sync` (`source/client`), for Linux, Windows and macOS: sign in, choose folders or subfolders, sync once or keep syncing. Resumes transfers, retries over a bad line, keeps both versions when both sides changed a file, keeps what it replaces or removes in `.filedir-sync/trash`, refuses to delete most of a folder without `--allow-deletes`, and does nothing when the folder's marker is gone. A server certificate can be checked as usual, accepted by its fingerprint, or not checked (`--insecure`). See the README.
+
+### Fixed
+- A folder made through the sync API, or above a file uploaded through it, is in the change feed at once and not only after a scan; a client could otherwise bring back a folder it had just seen deleted.
+
+### Verified
+- gofmt, build and `go vet` (the client for windows and darwin too); `go test -race -count=1 ./...` and the tests with `CGO_ENABLED=0` (except `filesync/blake3`, below); the soak's default seeds 1 to 12 converge.
+- New tests against a test server: two clients with new, changed and deleted files, conflicts, edit against delete, a subfolder, a read-only account, mass deletion and a missing folder; a proxy that drops requests and answers and cuts a download off; unknown, pinned and unchecked certificates.
+- The built command signed in, synced both ways and signed out against a test server.
+- The client cross-built for linux, windows and darwin (amd64, arm64); the server for amd64, arm64, arm, 386 and riscv64.
+
+### Not verified
+- Not run on Windows or macOS, and not against a running cluster.
+- Very large files and very large folders were not tried.
+- On Windows the password shows as it is typed. The token is kept in a file only its owner can read, not in the system's keychain.
+- There are no native windows or tray icons yet. A changed file is sent and fetched whole, not block by block.
+- The `filesync/blake3` tests do not build on arm64, where this was tested (the same before this change); they were not run.
+
 ## [v147] - 2026-12-31 — Sync API for a desktop client (server side)
 
 ### Added
