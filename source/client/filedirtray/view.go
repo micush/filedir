@@ -154,6 +154,7 @@ func (v *view) statusTab(u *window.UI, y, w int) int {
 	in := a.signedIn()
 	a.mu.Lock()
 	paused, syncing, pairs, recent := a.paused, a.syncing, len(a.pairs), slices.Clone(a.recent)
+	current := a.current
 	var blocked []engine.Pair
 	for _, p := range a.pairs {
 		if a.blocked[p] {
@@ -179,6 +180,14 @@ func (v *view) statusTab(u *window.UI, y, w int) int {
 		sub = itoa(pairs) + " folders"
 	}
 	u.Text(114, y+54, sub+" kept in step", 14, false, u.T.Dim)
+	if syncing && current.Name != "" {
+		lead := current.Doing + " "
+		if current.Total > 1 {
+			lead = itoa(current.N) + " of " + itoa(current.Total) + " · " + lead
+		}
+		// a long path loses its start, so that the file's own name stays
+		u.Text(114, y+76, lead+u.Fit(current.Name, w-114-u.Width(lead, 13, false), 13, false, true), 13, false, u.T.Text)
+	}
 	by := y + 100
 	switch {
 	case !in:

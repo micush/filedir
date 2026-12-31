@@ -59,13 +59,21 @@ var ErrMassDelete = errors.New("this would delete most of the files; nothing was
 // ErrNoFolder: the directory is not the one that was set up (not mounted, moved, emptied).
 var ErrNoFolder = errors.New("the folder here is not there; nothing was done")
 
+// Progress is the file a pass is on: number N of the Total it has to send, fetch or remove.
+type Progress struct {
+	Doing    string // "Uploading", "Downloading" or "Removing"
+	Name     string // inside the folder, with forward slashes
+	N, Total int
+}
+
 // Syncer keeps one pair.
 type Syncer struct {
 	Client       *Client
 	Pair         Pair
 	StateFile    string // outside the synced folder
 	AllowDeletes bool
-	Name         string // this computer, for the names of conflict copies
+	Name         string         // this computer, for the names of conflict copies
+	Progress     func(Progress) // if set, told of each file before it is taken up
 
 	st      state
 	ro      bool
@@ -428,12 +436,24 @@ func (s *Syncer) Run(ctx context.Context) (Result, error) {
 		}
 		return false
 	})
+	total, n := 0, 0
+	for _, st := range steps {
+		if s.doing(st) != "" {
+			total++
+		}
+	}
 	last := time.Now()
 	var firstErr error
 	for _, st := range steps {
 		if ctx.Err() != nil {
 			firstErr = ctx.Err()
 			break
+		}
+		if d := s.doing(st); d != "" {
+			n++
+			if s.Progress != nil {
+				s.Progress(Progress{Doing: d, Name: st.name, N: n, Total: total})
+			}
 		}
 		if err := s.do(ctx, st); err != nil {
 			switch {
@@ -562,6 +582,19 @@ func (s *Syncer) remoteName(n string) string {
 		return n
 	}
 	return s.Pair.Sub + "/" + n
+}
+
+// doing says what a step does to a file, for Progress: "" for folders and for what moves nothing.
+func (s *Syncer) doing(st step) string {
+	switch {
+	case st.act == actDownload && st.there != revDir, st.act == actConflict && st.there != revDir && st.here.Rev != revDir:
+		return "Downloading"
+	case st.act == actUpload && st.here.Rev != revDir && !s.ro:
+		return "Uploading"
+	case st.act == actDeleteHere && st.here.Rev != revDir, st.act == actDeleteThere && st.there != revDir && !s.ro:
+		return "Removing"
+	}
+	return ""
 }
 
 func (s *Syncer) do(ctx context.Context, st step) error {

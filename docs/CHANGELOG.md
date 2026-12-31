@@ -1,5 +1,18 @@
 # Changelog
 
+## [v154] - 2026-12-31 — Sync client shows the file it is on
+
+### Added
+- The Status tab of the Linux sync client names the file being uploaded, downloaded or removed, and counts them ("3 of 12"). A long path loses its start, so the file's name stays readable. The servers need no update.
+
+### Verified
+- `gofmt`, `go vet`, `go test -race -count=1`, and `CGO_ENABLED=0` vet and test (all packages but `filesync/blake3`, whose tests do not build on arm64); builds for linux amd64, arm64, arm, 386 and riscv64.
+- The sync test checks what is reported for a pass with three uploads and one removal.
+- The Status tab on a virtual X screen, with a sample long path.
+
+### Not verified
+- On a real KDE or GNOME desktop.
+
 ## [v153] - 2026-12-31 — The sync app has one window with tabs, and no popups
 
 ### Changed

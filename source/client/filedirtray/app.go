@@ -46,6 +46,7 @@ type app struct {
 	recent  []happening        // what happened lately, the newest first
 	paused  bool
 	syncing bool
+	current engine.Progress      // the file the pass is on; empty: none
 	trouble string               // what is wrong, shown in the menu
 	blocked map[engine.Pair]bool // stopped for deleting most of the files
 	allow   map[engine.Pair]bool // may delete them, once
@@ -175,14 +176,15 @@ func (a *app) pass(asked bool) {
 		a.mu.Lock()
 		allow := a.allow[p]
 		a.mu.Unlock()
-		s := &engine.Syncer{Client: client, Pair: p, StateFile: a.cfg.StateFile(p), AllowDeletes: allow, Name: host}
+		s := &engine.Syncer{Client: client, Pair: p, StateFile: a.cfg.StateFile(p), AllowDeletes: allow, Name: host, Progress: a.progress}
 		res, err := s.Run(ctx)
 		if errors.Is(err, engine.ErrSignIn) && a.signInAgain() {
 			a.report(p, res)
 			client = a.cfg.Client()
-			s = &engine.Syncer{Client: client, Pair: p, StateFile: a.cfg.StateFile(p), AllowDeletes: allow, Name: host}
+			s = &engine.Syncer{Client: client, Pair: p, StateFile: a.cfg.StateFile(p), AllowDeletes: allow, Name: host, Progress: a.progress}
 			res, err = s.Run(ctx)
 		}
+		a.progress(engine.Progress{})
 		a.watch.add(p.Local) // for the folders that came
 		a.report(p, res)
 		if ctx.Err() != nil {
@@ -229,6 +231,14 @@ func (a *app) pass(asked bool) {
 	}
 	a.mu.Unlock()
 	a.refresh()
+}
+
+// progress keeps the file the pass is on, for the window.
+func (a *app) progress(p engine.Progress) {
+	a.mu.Lock()
+	a.current = p
+	a.mu.Unlock()
+	a.redraw()
 }
 
 func shorten(s string, n int) string {

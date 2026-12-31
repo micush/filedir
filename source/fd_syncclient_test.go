@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -94,7 +95,14 @@ func TestSyncClient(t *testing.T) {
 	a.write("~$lock.docx", "x")
 	a.write("x.tmp", "x")
 	os.Remove(filepath.Join(a.s.Pair.Local, "sub", "b.txt"))
+	var said []string
+	a.s.Progress = func(p engine.Progress) {
+		said = append(said, fmt.Sprintf("%d/%d %s %s", p.N, p.Total, p.Doing, p.Name))
+	}
 	a.sync()
+	a.s.Progress = nil
+	// files only, in the order they are taken up, the deletion last
+	is("progress", strings.Join(said, "; "), "1/4 Uploading a.txt; 2/4 Uploading empty; 3/4 Uploading new/deep/n.txt; 4/4 Removing sub/b.txt")
 	is("up", onServer(e, "new/deep/n.txt"), "new")
 	is("changed", onServer(e, "a.txt"), "alpha two")
 	is("empty", onServer(e, "empty"), "")
