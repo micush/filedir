@@ -49,7 +49,7 @@ func entry(exe, args, extra string) string {
 		args = " " + args
 	}
 	return "[Desktop Entry]\nType=Application\nName=filedir Sync\nComment=Keep folders the same as on a filedir server\n" +
-		"Exec=" + execArg(exe) + args + "\nIcon=filedir-sync\nTerminal=false\nCategories=Network;FileTransfer;\n" + extra
+		"Exec=" + execArg(exe) + args + "\nIcon=filedir-sync\nStartupWMClass=" + appID + "\nTerminal=false\nCategories=Network;FileTransfer;\n" + extra
 }
 
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-50 -50 100 100"><circle r="49" fill="#2b7dd8"/>` +

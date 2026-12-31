@@ -29,7 +29,7 @@ func TestUnfit(t *testing.T) {
 	cfg.Pairs = []engine.Pair{{Folder: "docs", Local: filepath.Join(home, "docs")}}
 	os.MkdirAll(filepath.Join(home, "docs"), 0o700)
 	os.Symlink(filepath.Join(home, "docs"), filepath.Join(home, "link"))
-	a := &app{cfg: cfg, dir: filepath.Join(home, ".config", "filedir-sync")}
+	a := &app{cfg: cfg, pairs: cfg.Pairs, dir: filepath.Join(home, ".config", "filedir-sync")}
 	for _, d := range []string{home, "/", filepath.Dir(home), filepath.Join(home, ".config"), filepath.Join(home, "docs", "in"), filepath.Join(home, "link"), "relative"} {
 		if a.unfit(d) == "" {
 			t.Errorf("%s was accepted", d)
@@ -64,12 +64,6 @@ func TestDesktopEntries(t *testing.T) {
 	}
 	if err := uninstall(); err != nil || installed() {
 		t.Fatal(err)
-	}
-}
-
-func TestFold(t *testing.T) {
-	if got := fold("one two three\n\nfour", 7); got != "one two\nthree\n\nfour" {
-		t.Fatalf("%q", got)
 	}
 }
 

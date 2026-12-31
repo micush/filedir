@@ -2,7 +2,7 @@
 
 // filedir-tray is the sync client's face on a Linux desktop: an icon in the tray with a menu, dialogs, notifications,
 // and a start at login.  KDE and GNOME.  It uses the same engine as filedir-sync, and needs no library: D-Bus is spoken
-// directly, and the dialogs are the desktop's own (kdialog, zenity).
+// directly, and the window is drawn by client/window.
 package main
 
 import (
@@ -20,6 +20,7 @@ import (
 )
 
 const (
+	title    = "filedir Sync"
 	appPath  = dbus.ObjectPath("/io/filedir/Sync")
 	appIface = "io.filedir.Sync"
 )
@@ -33,8 +34,8 @@ filedir-tray quit            end the one that is running
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, program+":", err)
-		if d, derr := findDialogs(); derr == nil {
-			d.info(err.Error())
+		if bus, berr := dbus.SessionBus(); berr == nil { // started from a menu, nobody reads the line above
+			notify(bus, "filedir Sync cannot start", err.Error())
 		}
 		os.Exit(1)
 	}
@@ -87,13 +88,6 @@ func run(args []string) error {
 		_, err := bus.Call(appID, appPath, appIface, method, "")
 		return err
 	}
-	dlg, err := findDialogs()
-	if err != nil {
-		if *background {
-			notify(bus, "filedir Sync cannot start", err.Error())
-		}
-		return err
-	}
 	unlock, err := engine.Lock(*dir)
 	if err != nil {
 		return err
@@ -110,7 +104,7 @@ func run(args []string) error {
 
 	ctx, quit := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer quit()
-	a := newApp(ctx, quit, bus, cfg, *dir, dlg)
+	a := newApp(ctx, quit, bus, cfg, *dir)
 	// another application name: a search by the token's attributes must not find the password
 	a.pw.store = secret(appID+".Password", "filedir sync password")
 	bus.Export(appPath, dbus.Object{
@@ -118,7 +112,7 @@ func run(args []string) error {
 		Methods: func(m *dbus.Message) (dbus.Reply, error) {
 			switch m.Member {
 			case "Show":
-				go a.settings()
+				go a.show()
 			case "Quit":
 				time.AfterFunc(200*time.Millisecond, quit) // after the answer has gone
 			default:
@@ -136,23 +130,7 @@ func run(args []string) error {
 	go a.loop()
 
 	if !*background {
-		go a.talk(func() {
-			asked := filepath.Join(*dir, "asked-install")
-			if _, err := os.Stat(asked); err != nil && !installed() && *dir == def {
-				os.WriteFile(asked, nil, 0o600)
-				if dlg.ask("Add filedir Sync to your applications and start it when you log in?") {
-					if err := install(); err != nil {
-						dlg.info(err.Error())
-					}
-				}
-			}
-			switch {
-			case !a.signedIn():
-				a.signIn()
-			case !shown:
-				dlg.info("filedir Sync is running. This desktop shows no tray icon; open filedir Sync from your applications to change settings.")
-			}
-		})()
+		a.show()
 	} else if !shown {
 		go func() {
 			time.Sleep(20 * time.Second) // the panel may still be starting

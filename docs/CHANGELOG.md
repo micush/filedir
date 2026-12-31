@@ -1,5 +1,22 @@
 # Changelog
 
+## [v153] - 2026-12-31 — The sync app has one window with tabs, and no popups
+
+### Changed
+- The Linux app's popup dialogs are replaced by one window with four tabs: **Status** (state, sync now, pause, recent activity, the warning about many deleted files), **Folders** (add with a folder browser of its own, open, remove), **Account** (sign in with the certificate question in place, sign out) and **Settings** (start at login, applications, quit). Light or dark as the desktop is.
+- The app draws the window itself (`source/client/window`): no toolkit, and `kdialog` or `zenity` are no longer needed. On Wayland it runs through XWayland.
+- A click on the tray icon opens the window. The tray menu is shorter: folders, sync now, pause, open, quit.
+- The first start no longer asks about adding the app to the applications: that is under **Settings** (the installer does it anyway).
+
+### Upgrade
+- Only the sync client changed. Install the new app; settings and folders stay.
+
+### Verified
+- `gofmt`, `go vet`, `go test -race` and the `CGO_ENABLED=0` tests pass, except `filesync/blake3`, whose tests do not build on arm64 (as before); `internal/core` failed once in the race run (the update rollback test, not touched here) and passed on the next two runs. Cross-builds for amd64, arm64, arm, 386 and riscv64. The app on a virtual X screen against a test server: certificate question, sign in (also wrong password and a `/dav` address), add a folder with the folder browser, sync, light and dark, text at 150%, wheel scrolling, copy and paste between fields, remove, sign out, close and reopen, a display that asks for its cookie, and a run under the race detector.
+
+### Not verified
+- On a real KDE or GNOME desktop (tested on a bare X server without a window manager): the window frame, the tray click, XWayland scaling, other keyboard layouts than US, pasting from other programs.
+
 ## [v152] - 2026-12-31 — The sync app: a folder named "/", and a WebDAV address
 
 ### Fixed

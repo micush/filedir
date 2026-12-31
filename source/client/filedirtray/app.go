@@ -8,11 +8,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"filedir/client/dbus"
 	"filedir/client/engine"
+	"filedir/client/window"
 )
 
 const every = 30 * time.Second
@@ -23,19 +26,24 @@ type app struct {
 	bus   *dbus.Conn
 	cfg   *engine.Config
 	dir   string
-	dlg   *dialogs
 	tray  *tray
 	watch *watcher
 	pw    password
 	now   chan struct{} // sync without waiting
 
-	talking sync.Mutex // one dialog at a time
+	winMu sync.Mutex
+	win   *window.Window // nil: no window is open
+	view  *view
+
 	passing sync.Mutex // held during a pass
 
 	mu      sync.Mutex
 	cancel  context.CancelFunc // of the pass that runs
 	pairs   []engine.Pair      // a copy of cfg.Pairs
 	user    string             // and of cfg.User
+	server  string             // and of cfg.Server
+	tls     engine.TLSOptions  // and of cfg.TLS
+	recent  []happening        // what happened lately, the newest first
 	paused  bool
 	syncing bool
 	trouble string               // what is wrong, shown in the menu
@@ -44,12 +52,13 @@ type app struct {
 	told    map[string]bool      // said once already
 }
 
-func newApp(ctx context.Context, quit context.CancelFunc, bus *dbus.Conn, cfg *engine.Config, dir string, dlg *dialogs) *app {
-	a := &app{ctx: ctx, quit: quit, bus: bus, cfg: cfg, dir: dir, dlg: dlg, watch: newWatcher(), now: make(chan struct{}, 1),
-		pairs: append([]engine.Pair(nil), cfg.Pairs...), user: cfg.User, blocked: map[engine.Pair]bool{}, allow: map[engine.Pair]bool{}, told: map[string]bool{}}
+func newApp(ctx context.Context, quit context.CancelFunc, bus *dbus.Conn, cfg *engine.Config, dir string) *app {
+	a := &app{ctx: ctx, quit: quit, bus: bus, cfg: cfg, dir: dir, watch: newWatcher(), now: make(chan struct{}, 1),
+		pairs: append([]engine.Pair(nil), cfg.Pairs...), user: cfg.User, server: cfg.Server, tls: cfg.TLS, blocked: map[engine.Pair]bool{}, allow: map[engine.Pair]bool{}, told: map[string]bool{}}
 	_, err := os.Stat(filepath.Join(dir, "paused"))
 	a.paused = err == nil
-	a.tray = &tray{c: bus, activate: a.settings, menu: a.menu}
+	a.view = newView(a)
+	a.tray = &tray{c: bus, activate: a.show, menu: a.menu}
 	return a
 }
 
@@ -79,6 +88,7 @@ func (a *app) status() (state, line string) {
 func (a *app) refresh() {
 	state, line := a.status()
 	a.tray.set(state, line)
+	a.redraw()
 }
 
 func (a *app) poke() {
@@ -96,6 +106,7 @@ func (a *app) once(key, summary, body string) {
 	a.mu.Unlock()
 	if !said {
 		notify(a.bus, summary, body)
+		a.note(summary + ": " + body)
 	}
 }
 
@@ -231,6 +242,10 @@ func shorten(s string, n int) string {
 func (a *app) report(p engine.Pair, r engine.Result) {
 	for _, n := range r.Conflicts {
 		notify(a.bus, "Changed on both sides", "Your version was kept as "+n+" in "+p.Local)
+		a.note("Changed on both sides, your version kept as " + n)
+	}
+	if what := summary(r); what != "" {
+		a.note(filepath.Base(p.Local) + ": " + what)
 	}
 	fresh := []string{}
 	a.mu.Lock()
@@ -247,6 +262,7 @@ func (a *app) report(p engine.Pair, r engine.Result) {
 			body += fmt.Sprintf(" (and %d more)", len(fresh)-1)
 		}
 		notify(a.bus, "Not synced", body)
+		a.note("Not synced: " + body)
 	}
 }
 
@@ -267,99 +283,31 @@ const (
 	idNow
 	idPause
 	idSep2
-	idAdd
-	idRemove
-	idSep3
-	idAccount
-	idLogin
+	idShow
 	idQuit
-	idOpen  = 1000
-	idAllow = 2000
+	idOpen = 1000
 )
 
 func (a *app) menu() []item {
 	_, line := a.status()
 	in := a.signedIn()
 	a.mu.Lock()
-	pairs, paused, syncing, user := a.pairs, a.paused, a.syncing, a.user
-	var blocked []engine.Pair
-	for _, p := range pairs {
-		if a.blocked[p] {
-			blocked = append(blocked, p)
-		}
-	}
+	pairs, paused, syncing := a.pairs, a.paused, a.syncing
 	a.mu.Unlock()
-	items := []item{{id: idStatus, label: line}}
-	for i, p := range blocked {
-		items = append(items, item{id: idAllow + int32(i), label: "Delete those files in " + filepath.Base(p.Local) + "…", enabled: true, run: a.talk(func() { a.allowDeletes(p) })})
-	}
-	items = append(items, item{id: idSep1, sep: true})
+	items := []item{{id: idStatus, label: line}, {id: idSep1, sep: true}}
 	for i, p := range pairs {
 		items = append(items, item{id: idOpen + int32(i), label: "Open " + p.Local, enabled: true, run: func() { open(p.Local) }})
 	}
-	check := func(on bool) int {
-		if on {
-			return 2
-		}
-		return 1
-	}
-	items = append(items,
-		item{id: idNow, label: "Sync now", enabled: in && !paused && !syncing && len(pairs) > 0, run: a.poke},
-		item{id: idPause, label: "Pause syncing", enabled: true, check: check(paused), run: a.togglePause},
-		item{id: idSep2, sep: true},
-		item{id: idAdd, label: "Add a folder…", enabled: in, run: a.talk(a.addFolder)},
-		item{id: idRemove, label: "Stop syncing a folder…", enabled: len(pairs) > 0, run: a.talk(a.removeFolder)},
-		item{id: idSep3, sep: true})
-	if in {
-		items = append(items, item{id: idAccount, label: "Sign out " + user, enabled: true, run: a.talk(a.signOut)})
-	} else {
-		items = append(items, item{id: idAccount, label: "Sign in…", enabled: true, run: a.talk(a.signIn)})
+	check := 1
+	if paused {
+		check = 2
 	}
 	return append(items,
-		item{id: idLogin, label: "Start at login", enabled: true, check: check(autostarts()), run: a.toggleAutostart},
+		item{id: idNow, label: "Sync now", enabled: in && !paused && !syncing && len(pairs) > 0, run: a.poke},
+		item{id: idPause, label: "Pause syncing", enabled: true, check: check, run: a.togglePause},
+		item{id: idSep2, sep: true},
+		item{id: idShow, label: "Open filedir Sync", enabled: true, run: a.show},
 		item{id: idQuit, label: "Quit", enabled: true, run: a.quit})
-}
-
-// talk makes f a menu action that runs only if no other dialog is open.
-func (a *app) talk(f func()) func() {
-	return func() {
-		if !a.talking.TryLock() {
-			return
-		}
-		defer a.talking.Unlock()
-		f()
-		a.refresh()
-	}
-}
-
-// settings is the menu as a window, for desktops without a tray and for a click on the icon.
-func (a *app) settings() {
-	if !a.talking.TryLock() {
-		return
-	}
-	var run func()
-	var labels []string
-	var runs []func()
-	for _, i := range a.menu() {
-		if i.sep || !i.enabled || i.run == nil {
-			continue
-		}
-		l := i.label
-		if i.check == 2 {
-			l += " (on)"
-		} else if i.check == 1 {
-			l += " (off)"
-		}
-		labels, runs = append(labels, l), append(runs, i.run)
-	}
-	_, line := a.status()
-	if n, ok := a.dlg.choose(line, labels); ok {
-		run = runs[n]
-	}
-	a.talking.Unlock() // the action takes it again
-	if run != nil {
-		run()
-	}
 }
 
 func (a *app) togglePause() {
@@ -380,144 +328,81 @@ func (a *app) togglePause() {
 	a.refresh()
 }
 
-func (a *app) toggleAutostart() {
-	if err := setAutostart(!autostarts()); err != nil {
-		a.dlg.info(err.Error())
-	}
-	a.refresh()
-}
-
+// allowDeletes lets the next pass delete most of a folder's files.
 func (a *app) allowDeletes(p engine.Pair) {
-	if !a.dlg.confirm("Most of the files in " + p.Local + " were deleted, on this computer or on the server.\n\nGo on and delete them on the other side too? Files removed from this computer are kept for 30 days in " + filepath.Join(p.Local, ".filedir-sync", "trash") + ".") {
-		return
-	}
 	a.mu.Lock()
 	a.allow[p] = true
 	a.mu.Unlock()
 	a.poke()
 }
 
-// trust settles how the server's certificate is checked; false: the person backed out.
-func (a *app) trust(server string) (engine.TLSOptions, bool) {
-	var opt engine.TLSOptions
-	if server == a.cfg.Server && a.cfg.TLS.Insecure {
-		return a.cfg.TLS, true
+// certificate is what has to be settled about a server's certificate before a password goes there.
+type certificate struct {
+	opt     engine.TLSOptions
+	pin     string // not empty: the person has to accept this one
+	changed bool   // it is not the one accepted before
+}
+
+func (a *app) checkServer(ctx context.Context, server string) (certificate, error) {
+	a.mu.Lock()
+	known, accepted := a.server, a.tls
+	a.mu.Unlock()
+	if server == known && accepted.Insecure {
+		return certificate{opt: accepted}, nil
 	}
-	pin, trusted, err := engine.ServerCert(a.ctx, server)
+	pin, trusted, err := engine.ServerCert(ctx, server)
 	switch {
 	case err != nil:
-		a.dlg.info("Cannot reach " + server + "\n\n" + err.Error())
-		return opt, false
+		return certificate{}, fmt.Errorf("cannot reach %s: %w", server, err)
 	case trusted:
-		return opt, true
-	case server == a.cfg.Server && a.cfg.TLS.Pin == pin:
-		return a.cfg.TLS, true
+		return certificate{}, nil
+	case server == known && accepted.Pin == pin:
+		return certificate{opt: accepted}, nil
 	}
-	text := "This computer does not know who signed the certificate of " + server + ".\nSHA-256: " + wrap(pin) + "\nCompare it with the one filedir shows."
-	if server == a.cfg.Server && a.cfg.TLS.Pin != "" {
-		text = "The certificate of " + server + " has CHANGED.\nSHA-256: " + wrap(pin) + "\nAsk whoever runs the server before you go on."
-	}
-	n, ok := a.dlg.choose(text, []string{"Cancel", "Trust this certificate", "Never check certificates (not safe)"})
-	switch {
-	case ok && n == 1:
-		opt.Pin = pin
-		return opt, true
-	case ok && n == 2:
-		opt.Insecure = true
-		return opt, a.dlg.confirm("Without the check, whoever can intercept the connection can read your password and your files.\n\nGo on without it?")
-	}
-	return opt, false
+	return certificate{pin: pin, changed: server == known && accepted.Pin != ""}, nil
 }
 
-// wrap breaks a fingerprint so that it fits a dialog.
-func wrap(s string) string {
-	if len(s) > 48 {
-		return s[:48] + "\n" + s[48:]
-	}
-	return s
-}
-
-func (a *app) signIn() {
-	def := a.cfg.Server
-	if def == "" {
-		def = "https://"
-	}
-	typed, ok := a.dlg.input("Server address", def)
-	if !ok {
-		return
-	}
-	server, err := engine.ServerURL(typed)
-	if err != nil {
-		a.dlg.info(err.Error())
-		return
-	}
-	other := a.cfg.Server != "" && server != a.cfg.Server && len(a.cfg.Pairs) > 0
-	if other && !a.dlg.confirm("Folders of "+a.cfg.Server+" are set up. Stop syncing them and use "+server+"? The files on this computer stay.") {
-		return
-	}
-	opt, ok := a.trust(server)
-	if !ok {
-		return
-	}
-	user := a.cfg.User
-	for {
-		if user, ok = a.dlg.input("User name", user); !ok {
-			return
-		}
-		secret, ok := a.dlg.password("Password of " + user)
-		if !ok {
-			return
-		}
-		client := engine.NewClient(server, "", opt, nil)
-		host, _ := os.Hostname()
-		readOnly, err := client.SignIn(a.ctx, user, secret, host)
-		if err != nil {
-			a.dlg.info("Not signed in: " + err.Error())
-			continue
-		}
-		resume := a.stopPass()
-		err = a.cfg.Update(func() {
-			if other {
-				for _, p := range a.cfg.Pairs {
-					os.Remove(a.cfg.StateFile(p))
-				}
-				a.cfg.Pairs = nil
-			}
-			a.cfg.Server, a.cfg.User, a.cfg.TLS, a.cfg.Token = server, user, opt, client.Token()
-		})
-		a.mu.Lock()
-		a.pairs = append([]engine.Pair(nil), a.cfg.Pairs...)
-		a.user = user
-		a.trouble = ""
-		delete(a.told, "signin")
-		a.mu.Unlock()
-		if client.Recheck() > 0 {
-			a.pw.keep(secret)
-		} else {
-			a.pw.drop()
-		}
-		resume()
-		if err != nil {
-			a.dlg.info("The settings cannot be saved: " + err.Error())
-			return
-		}
-		if readOnly {
-			a.dlg.info("Signed in. This account can only read: changes made here are not sent.")
-		}
-		a.poke()
-		a.refresh()
-		if len(a.cfg.Pairs) == 0 {
-			a.addFolder()
-		}
-		return
-	}
-}
-
-func (a *app) signOut() {
-	if !a.dlg.confirm("Sign out? Syncing stops until you sign in again. The files on this computer stay.") {
-		return
+// signIn signs in to server.  Folders set up for another server are no longer synced; their files stay.
+func (a *app) signIn(ctx context.Context, server, user, secret string, opt engine.TLSOptions) (readOnly bool, err error) {
+	client := engine.NewClient(server, "", opt, nil)
+	host, _ := os.Hostname()
+	if readOnly, err = client.SignIn(ctx, user, secret, host); err != nil {
+		return false, err
 	}
 	resume := a.stopPass()
+	defer a.refresh()
+	defer a.poke()
+	defer resume()
+	err = a.cfg.Update(func() {
+		if a.cfg.Server != "" && server != a.cfg.Server {
+			for _, p := range a.cfg.Pairs {
+				os.Remove(a.cfg.StateFile(p))
+			}
+			a.cfg.Pairs = nil
+		}
+		a.cfg.Server, a.cfg.User, a.cfg.TLS, a.cfg.Token = server, user, opt, client.Token()
+	})
+	a.mu.Lock()
+	a.pairs = append([]engine.Pair(nil), a.cfg.Pairs...)
+	a.user, a.server, a.tls = user, server, opt
+	a.trouble = ""
+	delete(a.told, "signin")
+	a.mu.Unlock()
+	if client.Recheck() > 0 {
+		a.pw.keep(secret)
+	} else {
+		a.pw.drop()
+	}
+	if err != nil {
+		return readOnly, fmt.Errorf("the settings cannot be saved: %w", err)
+	}
+	a.note("Signed in as " + user)
+	return readOnly, nil
+}
+
+func (a *app) signOut() error {
+	resume := a.stopPass()
+	defer a.refresh()
 	defer resume()
 	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
 	defer cancel()
@@ -529,9 +414,11 @@ func (a *app) signOut() {
 	if ferr := a.cfg.Forget(); ferr != nil {
 		err = ferr
 	}
+	a.note("Signed out")
 	if err != nil {
-		a.dlg.info("Signed out on this computer. The server could not be told: " + err.Error())
+		return fmt.Errorf("signed out on this computer, but the server could not be told: %w", err)
 	}
+	return nil
 }
 
 func within(a, b string) bool {
@@ -559,7 +446,10 @@ func (a *app) unfit(dir string) string {
 	case within(d, real(a.dir)) || within(real(a.dir), d):
 		return "That folder holds the settings of filedir Sync."
 	}
-	for _, p := range a.cfg.Pairs {
+	a.mu.Lock()
+	pairs := slices.Clone(a.pairs)
+	a.mu.Unlock()
+	for _, p := range pairs {
 		if other := real(p.Local); within(d, other) || within(other, d) {
 			return p.Local + " is already synced; folders cannot overlap."
 		}
@@ -590,113 +480,90 @@ func leafName(id, sub string) string {
 	return name
 }
 
-func (a *app) addFolder() {
-	ctx, cancel := context.WithTimeout(a.ctx, time.Minute)
-	defer cancel()
+// serverFolders lists what the server offers this account.
+func (a *app) serverFolders(ctx context.Context) ([]string, error) {
 	list, _, err := a.cfg.Client().Folders(ctx)
 	if errors.Is(err, engine.ErrSignIn) && a.signInAgain() {
 		list, _, err = a.cfg.Client().Folders(ctx)
-	}
-	if err != nil {
-		a.dlg.info("Cannot list the folders: " + err.Error())
-		return
-	}
-	if len(list) == 0 {
-		a.dlg.info("The server has no folders for this account.")
-		return
 	}
 	names := []string{}
 	for _, f := range list {
 		names = append(names, f.ID)
 	}
-	n, ok := a.dlg.choose("Which folder of the server?", names)
-	if !ok {
-		return
-	}
-	id := names[n]
-	inside, err := a.cfg.Client().Subfolders(ctx, id)
-	if err != nil {
-		a.dlg.info("Cannot list the folders: " + err.Error())
-		return
-	}
-	sub := ""
-	if len(inside) > 0 {
-		n, ok := a.dlg.choose("What of the server's folder should be synced?", append([]string{"All of it"}, inside...))
-		if !ok {
-			return
-		}
-		if n > 0 {
-			sub = inside[n-1]
-		}
-	}
-	home, _ := os.UserHomeDir()
-	dir, ok := a.dlg.directory(home)
-	if !ok {
-		return
-	}
+	return names, err
+}
+
+// addFolder starts syncing dir with a folder of the server, or with one folder inside it.
+func (a *app) addFolder(id, sub, dir string) error {
 	dir = filepath.Clean(dir)
-	leaf := leafName(id, sub)
-	if d := real(dir); within(real(home), d) {
-		dir = filepath.Join(dir, leaf) // the home folder was chosen: a folder in it
-	}
-	if hasFiles(dir) {
-		text := dir + " already has files.\n\nSync into a folder \"" + leaf + "\" inside it, or this folder itself? Its own files would then go to the server."
-		n, ok := a.dlg.choose(fold(text, 64), []string{"The folder \"" + leaf + "\" inside it", "This folder itself"})
-		if !ok {
-			return
-		}
-		if n == 0 {
-			dir = filepath.Join(dir, leaf)
-			if hasFiles(dir) && !a.dlg.confirm(dir+" has files too. They go to the server and the server's files come here. Go on?") {
-				return
-			}
-		}
-	}
 	if why := a.unfit(dir); why != "" {
-		a.dlg.info(why)
-		return
+		return errors.New(why)
 	}
 	if err := engine.Setup(dir); err != nil {
-		a.dlg.info(err.Error())
-		return
+		return err
 	}
 	pair := engine.Pair{Folder: id, Sub: sub, Local: dir}
 	resume := a.stopPass()
-	err = a.cfg.Update(func() { a.cfg.Pairs = append(a.cfg.Pairs, pair) })
+	err := a.cfg.Update(func() { a.cfg.Pairs = append(a.cfg.Pairs, pair) })
 	a.mu.Lock()
 	a.pairs = append([]engine.Pair(nil), a.cfg.Pairs...)
 	a.mu.Unlock()
 	resume()
 	if err != nil {
-		a.dlg.info("The settings cannot be saved: " + err.Error())
-		return
+		return fmt.Errorf("the settings cannot be saved: %w", err)
 	}
+	a.note("Added " + dir)
 	a.poke()
+	return nil
 }
 
-func (a *app) removeFolder() {
-	names := []string{}
-	for _, p := range a.cfg.Pairs {
-		names = append(names, p.Local)
-	}
-	n, ok := a.dlg.choose("Stop syncing which folder?", names)
-	if !ok {
-		return
-	}
-	p := a.cfg.Pairs[n]
-	if !a.dlg.confirm("Stop syncing " + p.Local + "? Nothing is deleted, here or on the server.") {
-		return
-	}
+// removeFolder stops syncing a folder; its files stay, here and on the server.
+func (a *app) removeFolder(p engine.Pair) error {
 	resume := a.stopPass()
+	defer a.refresh()
 	defer resume()
 	os.Remove(a.cfg.StateFile(p))
-	err := a.cfg.Update(func() { a.cfg.Pairs = append(a.cfg.Pairs[:n:n], a.cfg.Pairs[n+1:]...) })
+	err := a.cfg.Update(func() {
+		a.cfg.Pairs = slices.DeleteFunc(slices.Clone(a.cfg.Pairs), func(q engine.Pair) bool { return q == p })
+	})
 	a.mu.Lock()
 	a.pairs = append([]engine.Pair(nil), a.cfg.Pairs...)
 	delete(a.blocked, p)
 	a.trouble = ""
 	a.mu.Unlock()
+	a.note("Stopped syncing " + p.Local)
 	if err != nil {
-		a.dlg.info("The settings cannot be saved: " + err.Error())
+		return fmt.Errorf("the settings cannot be saved: %w", err)
 	}
+	return nil
+}
+
+type happening struct {
+	at   time.Time
+	text string
+}
+
+// note keeps what happened for the window to show.
+func (a *app) note(text string) {
+	a.mu.Lock()
+	a.recent = append([]happening{{time.Now(), text}}, a.recent...)
+	if len(a.recent) > 50 {
+		a.recent = a.recent[:50]
+	}
+	a.mu.Unlock()
+	a.redraw()
+}
+
+// summary says what a pass moved; "": nothing.
+func summary(r engine.Result) string {
+	var parts []string
+	for _, c := range []struct {
+		n    int
+		what string
+	}{{r.Down, "received"}, {r.Up, "sent"}, {r.DeletedHere, "deleted here"}, {r.DeletedThere, "deleted on the server"}} {
+		if c.n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", c.n, c.what))
+		}
+	}
+	return strings.Join(parts, ", ")
 }

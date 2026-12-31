@@ -1,0 +1,887 @@
+//go:build linux
+
+package main
+
+// The window: four tabs.  It is drawn anew for every click and key by client/window.  Everything that may take a
+// while (the network, a pass that has to end first) runs beside it and writes its outcome back under view.mu.
+
+import (
+	"context"
+	"encoding/binary"
+	"fmt"
+	"image/color"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"filedir/client/dbus"
+	"filedir/client/engine"
+	"filedir/client/window"
+)
+
+const (
+	tabStatus = iota
+	tabFolders
+	tabAccount
+	tabSettings
+)
+
+type view struct {
+	a  *app
+	mu sync.Mutex
+
+	tab   int
+	shown int // the tab of the frame before
+
+	// signing in
+	server, user, secret string
+	trust                *certificate
+	insecure             bool
+	busy                 string // what is being done, "": nothing
+	problem              string // why the last thing did not work
+
+	add     *addForm
+	confirm string // the thing whose button asks "really?"
+}
+
+type addForm struct {
+	folders []string
+	folder  int // -1: not picked
+	subs    []string
+	sub     int // 0: all of it
+	path    string
+	typed   bool // the person changed the path: it is left alone
+	loading bool
+	problem string
+
+	browsing bool
+	at       string
+	list     []string
+	newName  string
+}
+
+func newView(a *app) *view {
+	v := &view{a: a, server: a.cfg.Server, user: a.cfg.User}
+	if a.cfg.SignIn() == "" {
+		v.tab = tabAccount
+	}
+	return v
+}
+
+// run does f beside the window, showing what meanwhile.  It is called with view.mu held; f is not, and what it
+// returns is run with it held again.
+func (v *view) run(what string, f func() func()) {
+	if v.busy != "" {
+		return
+	}
+	v.busy, v.problem = what, ""
+	go func() {
+		done := f()
+		v.mu.Lock()
+		v.busy = ""
+		if done != nil {
+			done()
+		}
+		v.mu.Unlock()
+		v.a.refresh()
+	}()
+}
+
+func (v *view) frame(u *window.UI) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	a := v.a
+	in := a.signedIn()
+	a.mu.Lock()
+	user, server := a.user, a.server
+	a.mu.Unlock()
+
+	u.Logo(20, 16, 40)
+	u.Text(72, 15, "filedir Sync", 19, true, u.T.Text)
+	who := "Not signed in"
+	if in {
+		who = user + " on " + strings.TrimPrefix(server, "https://")
+	}
+	u.Text(72, 40, u.Fit(who, u.W-92, 13, false, false), 13, false, u.T.Dim)
+
+	v.tab = u.Tabs(66, []string{"Status", "Folders", "Account", "Settings"}, v.tab)
+	if v.tab != v.shown {
+		v.shown, v.confirm, v.problem = v.tab, "", ""
+		u.Focus("")
+		u.ScrollTop("page")
+	}
+	y, end := u.Scroll("page", window.Rect{X: 0, Y: 103, W: u.W, H: u.H - 103})
+	y += 16
+	w := u.W - 40
+	switch v.tab {
+	case tabStatus:
+		y = v.statusTab(u, y, w)
+	case tabFolders:
+		y = v.foldersTab(u, y, w)
+	case tabAccount:
+		y = v.accountTab(u, y, w)
+	case tabSettings:
+		y = v.settingsTab(u, y, w)
+	}
+	end(y + 16)
+}
+
+// empty is a card that says there is nothing to see here yet, with the way on.
+func (v *view) empty(u *window.UI, y, w int, text, button string, tab int) int {
+	u.Card(window.Rect{X: 20, Y: y, W: w, H: 110})
+	u.Text(40, y+22, text, 15, false, u.T.Text)
+	if u.Button("go "+button, window.Rect{X: 40, Y: y + 58, W: u.ButtonWidth(button), H: 34}, button, window.Primary, true) {
+		v.tab = tab
+	}
+	return y + 122
+}
+
+// failed shows why the last thing did not work.
+func (v *view) failed(u *window.UI, x, y, w int, problem string) int {
+	if problem == "" {
+		return y
+	}
+	return y + u.Paragraph(x, y, w, problem, 14, u.T.Bad) + 8
+}
+
+func (v *view) statusTab(u *window.UI, y, w int) int {
+	a := v.a
+	state, line := a.status()
+	in := a.signedIn()
+	a.mu.Lock()
+	paused, syncing, pairs, recent := a.paused, a.syncing, len(a.pairs), slices.Clone(a.recent)
+	var blocked []engine.Pair
+	for _, p := range a.pairs {
+		if a.blocked[p] {
+			blocked = append(blocked, p)
+		}
+	}
+	a.mu.Unlock()
+
+	kind, col := "ok", u.T.Good
+	switch {
+	case state == "attention":
+		kind, col = "attention", u.T.Warn
+	case state == "paused":
+		kind, col = "paused", u.T.Dim
+	case syncing:
+		kind, col = "busy", u.T.Accent
+	}
+	u.Card(window.Rect{X: 20, Y: y, W: w, H: 152})
+	u.Sign(kind, 40, y+20, 56, col)
+	u.Text(114, y+24, u.Fit(line, w-114, 20, true, false), 20, true, u.T.Text)
+	sub := "1 folder"
+	if pairs != 1 {
+		sub = itoa(pairs) + " folders"
+	}
+	u.Text(114, y+54, sub+" kept in step", 14, false, u.T.Dim)
+	by := y + 100
+	switch {
+	case !in:
+		if u.Button("signin", window.Rect{X: 40, Y: by, W: u.ButtonWidth("Sign in"), H: 34}, "Sign in", window.Primary, true) {
+			v.tab = tabAccount
+		}
+	case pairs == 0:
+		if u.Button("first", window.Rect{X: 40, Y: by, W: u.ButtonWidth("Add a folder"), H: 34}, "Add a folder", window.Primary, true) {
+			v.tab = tabFolders
+			v.startAdd()
+		}
+	default:
+		bw := u.ButtonWidth("Sync now")
+		if u.Button("now", window.Rect{X: 40, Y: by, W: bw, H: 34}, "Sync now", window.Primary, !paused && !syncing) {
+			a.poke()
+		}
+		label := "Pause"
+		if paused {
+			label = "Resume"
+		}
+		if u.Button("pause", window.Rect{X: 50 + bw, Y: by, W: u.ButtonWidth("Resume"), H: 34}, label, window.Normal, true) {
+			go a.togglePause()
+		}
+	}
+	y += 164
+
+	for _, p := range blocked {
+		key := "delete " + p.Local
+		u.Card(window.Rect{X: 20, Y: y, W: w, H: 152})
+		u.Border(window.Rect{X: 20, Y: y, W: w, H: 152}, 10, u.T.Warn)
+		u.Text(40, y+16, u.Fit("Most files were deleted: "+p.Local, w-40, 15, true, true), 15, true, u.T.Warn)
+		u.Paragraph(40, y+44, w-40, "Nothing was done. Going on deletes them on the other side too. Files removed here are kept 30 days in .filedir-sync/trash.", 13, u.T.Text)
+		label := "Delete those files"
+		if v.confirm == key {
+			label = "Yes, delete them"
+		}
+		if u.Button(key, window.Rect{X: 40, Y: y + 104, W: u.ButtonWidth("Delete those files"), H: 34}, label, window.Danger, true) {
+			if v.confirm == key {
+				v.confirm = ""
+				a.allowDeletes(p)
+			} else {
+				v.confirm = key
+			}
+		}
+		y += 164
+	}
+
+	rows := max(len(recent), 1)
+	u.Card(window.Rect{X: 20, Y: y, W: w, H: 48 + rows*26})
+	u.Text(40, y+14, "Recent activity", 14, true, u.T.Text)
+	if len(recent) == 0 {
+		u.Text(40, y+42, "Nothing yet", 13, false, u.T.Dim)
+	}
+	for i, e := range recent {
+		ry := y + 42 + i*26
+		u.Text(40, ry, e.at.Format("15:04"), 13, false, u.T.Dim)
+		u.Text(92, ry, u.Fit(e.text, w-92, 13, false, false), 13, false, u.T.Text)
+	}
+	return y + 48 + rows*26
+}
+
+func (v *view) foldersTab(u *window.UI, y, w int) int {
+	a := v.a
+	if !a.signedIn() {
+		return v.empty(u, y, w, "Sign in to choose folders to sync.", "Sign in", tabAccount)
+	}
+	if v.add != nil {
+		return v.addCard(u, y, w)
+	}
+	a.mu.Lock()
+	pairs := slices.Clone(a.pairs)
+	a.mu.Unlock()
+	y = v.failed(u, 20, y, w, v.problem)
+	if u.Button("add", window.Rect{X: 20, Y: y, W: u.ButtonWidth("Add a folder"), H: 34}, "Add a folder", window.Primary, v.busy == "") {
+		v.startAdd()
+		return y + 46
+	}
+	y += 46
+	for _, p := range pairs {
+		key := "remove " + p.Local
+		asking := v.confirm == key
+		h := 92
+		if asking {
+			h = 122
+		}
+		u.Card(window.Rect{X: 20, Y: y, W: w, H: h})
+		u.Sign("folder", 36, y+24, 44, u.T.Accent)
+		ow, rw := u.ButtonWidth("Open"), u.ButtonWidth("Remove")
+		room := w - 80 - ow - rw - 36
+		u.Text(94, y+14, u.Fit(filepath.Base(p.Local), room, 16, true, false), 16, true, u.T.Text)
+		u.Text(94, y+40, u.Fit(p.Local, room, 13, false, true), 13, false, u.T.Dim)
+		from := "Server: " + p.Folder
+		if p.Sub != "" {
+			from += " › " + p.Sub
+		}
+		u.Text(94, y+61, u.Fit(from, room, 13, false, false), 13, false, u.T.Dim)
+		if u.Button("open "+p.Local, window.Rect{X: 20 + w - rw - ow - 24, Y: y + 28, W: ow, H: 34}, "Open", window.Normal, true) {
+			open(p.Local)
+		}
+		if u.Button(key, window.Rect{X: 20 + w - rw - 16, Y: y + 28, W: rw, H: 34}, "Remove", window.Danger, v.busy == "") {
+			v.confirm = key
+		}
+		if asking {
+			u.Text(94, y+90, "Stop syncing? No files are deleted.", 13, false, u.T.Text)
+			sw, kw := u.ButtonWidth("Stop syncing"), u.ButtonWidth("Keep")
+			if u.Button("yes "+key, window.Rect{X: 20 + w - kw - sw - 24, Y: y + 82, W: sw, H: 32}, "Stop syncing", window.Primary, v.busy == "") {
+				v.confirm = ""
+				v.run("Removing…", func() func() {
+					err := a.removeFolder(p)
+					return func() { v.fail(err) }
+				})
+			}
+			if u.Button("no "+key, window.Rect{X: 20 + w - kw - 16, Y: y + 82, W: kw, H: 32}, "Keep", window.Normal, true) {
+				v.confirm = ""
+			}
+		}
+		y += h + 12
+	}
+	if len(pairs) == 0 {
+		u.Text(20, y+4, "No folders yet.", 14, false, u.T.Dim)
+		y += 30
+	}
+	return y
+}
+
+func (v *view) fail(err error) {
+	if err != nil {
+		v.problem = err.Error()
+	}
+}
+
+func (v *view) startAdd() {
+	f := &addForm{folder: -1, loading: true}
+	v.add, v.problem = f, ""
+	a := v.a
+	go func() {
+		ctx, cancel := context.WithTimeout(a.ctx, time.Minute)
+		defer cancel()
+		list, err := a.serverFolders(ctx)
+		v.mu.Lock()
+		f.loading, f.folders = false, list
+		switch {
+		case err != nil:
+			f.problem = "Cannot list the folders: " + err.Error()
+		case len(list) == 0:
+			f.problem = "The server has no folders for this account."
+		case len(list) == 1:
+			v.pickFolder(f, 0)
+		}
+		v.mu.Unlock()
+		a.redraw()
+	}()
+}
+
+// pickFolder is called with view.mu held.
+func (v *view) pickFolder(f *addForm, i int) {
+	f.folder, f.sub, f.subs, f.problem = i, 0, nil, ""
+	v.suggest(f)
+	a, id := v.a, f.folders[i]
+	go func() {
+		ctx, cancel := context.WithTimeout(a.ctx, time.Minute)
+		defer cancel()
+		subs, err := a.cfg.Client().Subfolders(ctx, id)
+		v.mu.Lock()
+		if f.folder == i {
+			f.subs = subs
+			if err != nil {
+				f.problem = "Cannot list the folders: " + err.Error()
+			}
+		}
+		v.mu.Unlock()
+		a.redraw()
+	}()
+}
+
+// suggest puts a folder of the right name in the home folder, unless the person has said where.
+func (v *view) suggest(f *addForm) {
+	if f.typed || f.folder < 0 {
+		return
+	}
+	sub := ""
+	if f.sub > 0 {
+		sub = f.subs[f.sub-1]
+	}
+	home, _ := os.UserHomeDir()
+	f.path = filepath.Join(home, leafName(f.folders[f.folder], sub))
+}
+
+// expand reads ~ as the home folder.
+func expand(p string) string {
+	p = strings.TrimSpace(p)
+	if rest, ok := strings.CutPrefix(p, "~"); ok && (rest == "" || rest[0] == '/') {
+		home, _ := os.UserHomeDir()
+		p = home + rest
+	}
+	return p
+}
+
+// folders lists the directories in dir that a person would choose among.
+func folders(dir string) []string {
+	list, _ := os.ReadDir(dir)
+	var out []string
+	for _, e := range list {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			out = append(out, e.Name())
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (f *addForm) browse(dir string) {
+	f.browsing, f.at, f.list, f.newName = true, dir, folders(dir), ""
+}
+
+// options draws a list to pick from that scrolls on its own when it is long.
+func options(u *window.UI, id string, x, y, w int, names []string, chosen int) (height, picked int) {
+	const row, most = 32, 5
+	height = min(max(len(names), 1), most)*row + 8
+	u.Border(window.Rect{X: x, Y: y, W: w, H: height}, 8, u.T.Line)
+	picked = -1
+	top, end := u.Scroll(id, window.Rect{X: x, Y: y + 4, W: w, H: height - 8})
+	for i, n := range names {
+		ry := top + i*row
+		if ry < y-row || ry > y+height { // out of sight, and so not to be had with Tab either
+			continue
+		}
+		if u.Option(id+" "+itoa(i), window.Rect{X: x + 4, Y: ry, W: w - 16, H: row - 2}, n, i == chosen) {
+			picked = i
+		}
+	}
+	end(top + len(names)*row)
+	return height, picked
+}
+
+func (v *view) addCard(u *window.UI, y, w int) int {
+	f, a := v.add, v.a
+	x, iw := 40, w-40
+	if f.browsing {
+		return v.browseCard(u, y, w)
+	}
+	top := y
+	// the card is drawn first, behind: its height is that of the frame before, which the next frame makes right
+	u.Card(window.Rect{X: 20, Y: top, W: w, H: v.cardHeight(u, f, iw)})
+	y += 16
+	u.Text(x, y, "Add a folder", 17, true, u.T.Text)
+	y += 36
+	u.Text(x, y, "Folder on the server", 14, true, u.T.Text)
+	y += 24
+	if f.loading {
+		u.Text(x, y, "Asking the server…", 13, false, u.T.Dim)
+		y += 28
+	} else if len(f.folders) > 0 {
+		h, i := options(u, "server", x, y, iw, f.folders, f.folder)
+		if i >= 0 && i != f.folder {
+			v.pickFolder(f, i)
+		}
+		y += h + 14
+	}
+	if len(f.subs) > 0 {
+		u.Text(x, y, "What of it", 14, true, u.T.Text)
+		y += 24
+		h, i := options(u, "sub", x, y, iw, append([]string{"All of it"}, f.subs...), f.sub)
+		if i >= 0 {
+			f.sub = i
+			v.suggest(f)
+		}
+		y += h + 14
+	}
+	ready := f.folder >= 0
+	dir := filepath.Clean(expand(f.path))
+	why, full := "", false
+	if ready {
+		u.Text(x, y, "Folder on this computer", 14, true, u.T.Text)
+		y += 24
+		bw := u.ButtonWidth("Browse")
+		if changed, _ := u.Field("path", window.Rect{X: x, Y: y, W: iw - bw - 8, H: 34}, &f.path, "/home/you/folder", false); changed {
+			f.typed = true
+		}
+		if u.Button("browse", window.Rect{X: x + iw - bw, Y: y, W: bw, H: 34}, "Browse", window.Normal, true) {
+			start := dir
+			for start != "/" && len(folders(start)) == 0 {
+				if _, err := os.Stat(start); err == nil {
+					break
+				}
+				start = filepath.Dir(start)
+			}
+			f.browse(start)
+		}
+		y += 44
+		if why = a.unfit(dir); why != "" {
+			y += u.Paragraph(x, y, iw, why, 13, u.T.Bad) + 6
+		} else if full = hasFiles(dir); full {
+			y += u.Paragraph(x, y, iw, "This folder already has files. They will be sent to the server, and the server's files will come here.", 13, u.T.Warn) + 6
+		}
+	}
+	y = v.failed(u, x, y, iw, f.problem)
+	label := "Start syncing"
+	if full {
+		label = "Sync, and send these files"
+	}
+	lw := u.ButtonWidth(label)
+	if u.Button("start", window.Rect{X: x, Y: y, W: lw, H: 34}, label, window.Primary, ready && why == "" && v.busy == "") {
+		id, sub := f.folders[f.folder], ""
+		if f.sub > 0 {
+			sub = f.subs[f.sub-1]
+		}
+		v.run("Adding…", func() func() {
+			err := a.addFolder(id, sub, dir)
+			return func() {
+				if err != nil {
+					f.problem = err.Error()
+				} else if v.add == f {
+					v.add, v.tab = nil, tabStatus
+				}
+			}
+		})
+	}
+	if u.Button("cancel", window.Rect{X: x + lw + 8, Y: y, W: u.ButtonWidth("Cancel"), H: 34}, "Cancel", window.Normal, true) {
+		v.add = nil
+	}
+	return y + 50
+}
+
+// cardHeight is the height the add form takes.
+func (v *view) cardHeight(u *window.UI, f *addForm, iw int) int {
+	list := func(n int) int { return min(max(n, 1), 5)*32 + 8 + 14 }
+	h := 16 + 36 + 24
+	switch {
+	case f.loading:
+		h += 28
+	case len(f.folders) > 0:
+		h += list(len(f.folders))
+	}
+	if len(f.subs) > 0 {
+		h += 24 + list(len(f.subs)+1)
+	}
+	if f.folder >= 0 {
+		h += 24 + 44
+		dir := filepath.Clean(expand(f.path))
+		if why := v.a.unfit(dir); why != "" {
+			h += 26
+			if u.Width(why, 13, false) > iw {
+				h += 20
+			}
+		} else if hasFiles(dir) {
+			h += 45
+		}
+	}
+	if f.problem != "" {
+		h += 30
+	}
+	return h + 50
+}
+
+func (v *view) browseCard(u *window.UI, y, w int) int {
+	f := v.add
+	x, iw := 40, w-40
+	rows := len(f.list)
+	height := 16 + 36 + 26 + max(rows, 1)*32 + 14 + 44 + 34 + 16
+	u.Card(window.Rect{X: 20, Y: y, W: w, H: height})
+	y += 16
+	u.Text(x, y, "Choose a folder on this computer", 17, true, u.T.Text)
+	y += 36
+	u.Text(x, y, u.Fit(f.at, iw, 13, false, true), 13, false, u.T.Dim)
+	y += 26
+	upw := u.ButtonWidth("Up")
+	if rows == 0 {
+		u.Text(x, y+6, "No folders in here.", 13, false, u.T.Dim)
+		y += 32
+	}
+	for i, n := range f.list {
+		if u.Entry("dir "+itoa(i), window.Rect{X: x - 8, Y: y, W: iw + 16, H: 30}, n) {
+			u.ScrollTop("page")
+			f.browse(filepath.Join(f.at, n))
+			return y
+		}
+		y += 32
+	}
+	y += 14
+	nw := u.ButtonWidth("Make folder")
+	_, entered := u.Field("new", window.Rect{X: x, Y: y, W: iw - nw - 8, H: 34}, &f.newName, "Name of a new folder", false)
+	name := strings.TrimSpace(f.newName)
+	if u.Button("mkdir", window.Rect{X: x + iw - nw, Y: y, W: nw, H: 34}, "Make folder", window.Normal, name != "") || entered && name != "" {
+		if !filepath.IsLocal(name) || strings.ContainsRune(name, '/') {
+			f.problem = "A folder's name has no slashes."
+		} else if err := os.Mkdir(filepath.Join(f.at, name), 0o755); err != nil {
+			f.problem = err.Error()
+		} else {
+			f.problem = ""
+			f.browse(filepath.Join(f.at, name))
+		}
+	}
+	y += 44
+	cw, kw := u.ButtonWidth("Use this folder"), u.ButtonWidth("Back")
+	if u.Button("use", window.Rect{X: x, Y: y, W: cw, H: 34}, "Use this folder", window.Primary, true) {
+		f.path, f.typed, f.browsing, f.problem = f.at, true, false, ""
+		// the home folder itself cannot be synced: a folder in it
+		if home, _ := os.UserHomeDir(); within(real(home), real(f.at)) {
+			f.typed = false
+			v.suggest(f)
+			f.path = filepath.Join(f.at, filepath.Base(f.path))
+		}
+		u.ScrollTop("page")
+	}
+	if u.Button("up", window.Rect{X: x + cw + 8, Y: y, W: upw, H: 34}, "Up", window.Normal, f.at != "/") {
+		f.browse(filepath.Dir(f.at))
+		u.ScrollTop("page")
+	}
+	if u.Button("back", window.Rect{X: x + cw + upw + 16, Y: y, W: kw, H: 34}, "Back", window.Normal, true) {
+		f.browsing, f.problem = false, ""
+		u.ScrollTop("page")
+	}
+	y += 50
+	return v.failed(u, x, y, iw, f.problem)
+}
+
+func (v *view) accountTab(u *window.UI, y, w int) int {
+	a := v.a
+	x, iw := 40, min(w-40, 460)
+	if a.signedIn() {
+		a.mu.Lock()
+		user, server, tls := a.user, a.server, a.tls
+		a.mu.Unlock()
+		check, col := "Checked", u.T.Good
+		switch {
+		case tls.Insecure:
+			check, col = "Not checked: not safe", u.T.Bad
+		case tls.Pin != "":
+			check, col = "The one you accepted", u.T.Good
+		}
+		u.Card(window.Rect{X: 20, Y: y, W: w, H: 178})
+		for i, row := range [][2]string{{"Server", server}, {"User name", user}, {"Certificate", check}} {
+			ry := y + 20 + i*30
+			u.Text(x, ry, row[0], 14, false, u.T.Dim)
+			c := u.T.Text
+			if i == 2 {
+				c = col
+			}
+			u.Text(x+110, ry, u.Fit(row[1], w-150, 14, false, false), 14, false, c)
+		}
+		label := "Sign out"
+		asking := v.confirm == "signout"
+		if asking {
+			label = "Yes, sign out"
+		}
+		bw := u.ButtonWidth("Yes, sign out")
+		if u.Button("signout", window.Rect{X: x, Y: y + 122, W: bw, H: 34}, label, window.Danger, v.busy == "") {
+			if asking {
+				v.confirm = ""
+				v.run("Signing out…", func() func() {
+					err := a.signOut()
+					return func() { v.fail(err) }
+				})
+			} else {
+				v.confirm = "signout"
+			}
+		}
+		if asking {
+			u.Text(x+bw+12, y+130, "Syncing stops. Files stay.", 13, false, u.T.Dim)
+		}
+		return v.failed(u, 20, y+190, w, v.problem)
+	}
+
+	height := 292
+	if v.trust != nil {
+		height += 156
+	}
+	if v.problem != "" {
+		height += 26
+		if u.Width(v.problem, 14, false) > iw {
+			height += 22
+		}
+	}
+	u.Card(window.Rect{X: 20, Y: y, W: w, H: height})
+	y += 16
+	u.Text(x, y, "Sign in", 17, true, u.T.Text)
+	y += 34
+	enter := false
+	for _, f := range []struct {
+		id, label, hint string
+		value           *string
+		secret          bool
+	}{{"server", "Server address", "files.example.com", &v.server, false}, {"user", "User name", "", &v.user, false}, {"secret", "Password", "", &v.secret, true}} {
+		u.Text(x, y, f.label, 13, false, u.T.Dim)
+		changed, entered := u.Field(f.id, window.Rect{X: x, Y: y + 20, W: iw, H: 34}, f.value, f.hint, f.secret)
+		if changed && f.id == "server" {
+			v.trust, v.insecure = nil, false
+		}
+		enter = enter || entered
+		y += 64
+	}
+	accept := false
+	if t := v.trust; t != nil {
+		head := "This computer does not know this server's certificate."
+		if t.changed {
+			head = "This server's certificate has CHANGED. Ask who runs it."
+		}
+		u.Text(x, y, u.Fit(head, w-40, 14, true, false), 14, true, u.T.Warn)
+		pin := t.pin
+		u.Text(x, y+24, "SHA-256: "+pin[:min(32, len(pin))], 13, false, u.T.Text)
+		u.Text(x, y+42, pin[min(32, len(pin)):], 13, false, u.T.Text)
+		if u.Check("insecure", x, y+68, "Never check certificates (not safe)", v.insecure) {
+			v.insecure = !v.insecure
+		}
+		if v.insecure {
+			u.Text(x, y+94, "Anyone in the path could read your password.", 13, false, u.T.Bad)
+		}
+		accept = u.Button("trust", window.Rect{X: x, Y: y + 116, W: u.ButtonWidth("Trust and sign in"), H: 34}, "Trust and sign in", window.Primary, v.busy == "")
+		y += 156
+	}
+	y = v.failed(u, x, y, iw, v.problem)
+	label := "Sign in"
+	if v.busy != "" {
+		label = v.busy
+	}
+	click := v.trust == nil && u.Button("submit", window.Rect{X: x, Y: y + 4, W: max(u.ButtonWidth(label), 110), H: 34}, label, window.Primary, v.busy == "")
+	if click || enter || accept {
+		v.submit(accept)
+	}
+	return y + 54
+}
+
+// submit signs in with what is in the fields; accept: the certificate shown is trusted.
+func (v *view) submit(accept bool) {
+	a := v.a
+	server, err := engine.ServerURL(v.server)
+	user, secret := strings.TrimSpace(v.user), v.secret
+	switch {
+	case err != nil:
+		v.problem = err.Error()
+		return
+	case user == "" || secret == "":
+		v.problem = "Enter your user name and password."
+		return
+	}
+	v.server = server
+	var opt *engine.TLSOptions
+	if t := v.trust; t != nil {
+		if !accept {
+			return // the certificate is asked about first
+		}
+		o := engine.TLSOptions{Pin: t.pin}
+		if v.insecure {
+			o = engine.TLSOptions{Insecure: true}
+		}
+		opt = &o
+	}
+	v.run("Signing in…", func() func() {
+		ctx, cancel := context.WithTimeout(a.ctx, time.Minute)
+		defer cancel()
+		if opt == nil {
+			c, err := a.checkServer(ctx, server)
+			if err != nil {
+				return func() { v.fail(err) }
+			}
+			if c.pin != "" {
+				return func() { v.trust = &c }
+			}
+			opt = &c.opt
+		}
+		readOnly, err := a.signIn(ctx, server, user, secret, *opt)
+		return func() {
+			if !a.signedIn() {
+				v.fail(err)
+				return
+			}
+			v.secret, v.trust, v.insecure = "", nil, false
+			v.fail(err)
+			if readOnly {
+				a.note("This account can only read: changes made here are not sent")
+			}
+			a.mu.Lock()
+			none := len(a.pairs) == 0
+			a.mu.Unlock()
+			v.tab = tabStatus
+			if none {
+				v.tab = tabFolders
+				v.startAdd()
+			}
+		}
+	})
+}
+
+func (v *view) settingsTab(u *window.UI, y, w int) int {
+	a := v.a
+	x := 40
+	u.Card(window.Rect{X: 20, Y: y, W: w, H: 170})
+	u.Text(x, y+16, "Desktop", 15, true, u.T.Text)
+	if u.Check("autostart", x, y+48, "Start at login", autostarts()) {
+		v.fail(setAutostart(!autostarts()))
+	}
+	have := installed()
+	text, button := "Not in your applications yet.", "Add to applications"
+	if have {
+		text, button = "filedir Sync is in your applications.", "Remove from applications"
+	}
+	u.Text(x, y+86, text, 14, false, u.T.Dim)
+	if u.Button("install", window.Rect{X: x, Y: y + 114, W: u.ButtonWidth(button), H: 34}, button, window.Normal, true) {
+		if have {
+			v.fail(uninstall())
+		} else {
+			v.fail(install())
+		}
+	}
+	y = v.failed(u, 20, y+182, w, v.problem)
+	u.Card(window.Rect{X: 20, Y: y, W: w, H: 116})
+	u.Text(x, y+16, "Quit", 15, true, u.T.Text)
+	u.Text(x, y+42, "Closing the window keeps syncing. Quit stops it.", 14, false, u.T.Dim)
+	if u.Button("quit", window.Rect{X: x, Y: y + 68, W: u.ButtonWidth("Quit filedir Sync"), H: 34}, "Quit filedir Sync", window.Normal, true) {
+		a.quit()
+	}
+	return y + 116
+}
+
+// show opens the window, or brings it to the front.
+func (a *app) show() {
+	a.winMu.Lock()
+	defer a.winMu.Unlock()
+	if a.win != nil {
+		a.win.Raise()
+		return
+	}
+	px := icon(64, "ok")[2].([]byte)
+	mark := []uint32{64, 64}
+	for i := 0; i < len(px); i += 4 {
+		mark = append(mark, binary.BigEndian.Uint32(px[i:]))
+	}
+	theme := window.Light
+	if a.prefersDark() {
+		theme = window.Dark
+	}
+	win, err := window.Open(window.Options{Title: "filedir Sync", Class: appID, Width: 720, Height: 600, Theme: theme, Icon: mark, Frame: a.view.frame})
+	if err != nil {
+		notify(a.bus, "filedir Sync cannot open its window", err.Error())
+		fmt.Fprintln(os.Stderr, program+":", err)
+		return
+	}
+	a.win = win
+	go func() {
+		win.Run()
+		a.winMu.Lock()
+		if a.win == win {
+			a.win = nil
+		}
+		a.winMu.Unlock()
+	}()
+}
+
+func (a *app) redraw() {
+	a.winMu.Lock()
+	defer a.winMu.Unlock()
+	if a.win != nil {
+		a.win.Invalidate()
+	}
+}
+
+// prefersDark asks the desktop (KDE and GNOME both answer), and reads KDE's own settings if it does not.
+func (a *app) prefersDark() bool {
+	if a.bus != nil {
+		out, err := a.bus.Call("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "Read", "ss",
+			"org.freedesktop.appearance", "color-scheme")
+		if err == nil && len(out) == 1 {
+			value := out[0]
+			for {
+				inner, ok := value.(dbus.Variant)
+				if !ok {
+					break
+				}
+				value = inner.Value
+			}
+			if n, ok := value.(uint32); ok && n != 0 {
+				return n == 1
+			}
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), "kdeglobals"))
+	return err == nil && darkKDE(string(b))
+}
+
+// darkKDE: the window background of KDE's colour scheme is dark.
+func darkKDE(globals string) bool {
+	section := ""
+	for _, line := range strings.Split(globals, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			section = line
+		} else if v, ok := strings.CutPrefix(line, "BackgroundNormal="); ok && section == "[Colors:Window]" {
+			var c color.RGBA
+			parts := strings.Split(v, ",")
+			if len(parts) < 3 {
+				return false
+			}
+			c.R, c.G, c.B = byte(atoi(parts[0])), byte(atoi(parts[1])), byte(atoi(parts[2]))
+			return int(c.R)*3+int(c.G)*6+int(c.B) < 1280
+		}
+	}
+	return false
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }
+
+func atoi(s string) int {
+	n, _ := strconv.Atoi(strings.TrimSpace(s))
+	return n
+}
