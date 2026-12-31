@@ -387,6 +387,17 @@ func expand(p string) string {
 	return p
 }
 
+// countFiles is how many things in dir are not folders, the hidden ones too: they are synced as well.
+func countFiles(dir string) (n int) {
+	list, _ := os.ReadDir(dir)
+	for _, e := range list {
+		if !e.IsDir() {
+			n++
+		}
+	}
+	return n
+}
+
 // folders lists the directories in dir that a person would choose among.
 func folders(dir string) []string {
 	list, _ := os.ReadDir(dir)
@@ -551,7 +562,35 @@ func (v *view) browseCard(u *window.UI, y, w int) int {
 	f := v.add
 	x, iw := 40, w-40
 	rows := len(f.list)
+	// what pressing the button would do, said before it is pressed
+	home, _ := os.UserHomeDir()
+	use, why := f.at, ""
+	label := "Use “" + u.Fit(filepath.Base(f.at), iw/3, 14, true, false) + "”"
+	if within(real(home), real(f.at)) { // the home folder itself cannot be synced: a folder in it
+		sub := ""
+		if f.sub > 0 {
+			sub = f.subs[f.sub-1]
+		}
+		name := leafName(f.folders[f.folder], sub)
+		use = filepath.Join(f.at, name)
+		label = "Use a new folder “" + u.Fit(name, iw/3, 14, true, false) + "” here"
+	}
+	why = v.a.unfit(use)
+	note := ""
+	if rows == 0 {
+		switch n := countFiles(f.at); n {
+		case 0:
+			note = "This folder is empty."
+		case 1:
+			note = "1 file here, and no folders."
+		default:
+			note = itoa(n) + " files here, and no folders."
+		}
+	}
 	height := 16 + 36 + 26 + max(rows, 1)*32 + 14 + 44 + 34 + 16
+	if why != "" {
+		height += 40
+	}
 	u.Card(window.Rect{X: 20, Y: y, W: w, H: height})
 	y += 16
 	u.Text(x, y, "Choose a folder on this computer", 17, true, u.T.Text)
@@ -560,7 +599,7 @@ func (v *view) browseCard(u *window.UI, y, w int) int {
 	y += 26
 	upw := u.ButtonWidth("Up")
 	if rows == 0 {
-		u.Text(x, y+6, "No folders in here.", 13, false, u.T.Dim)
+		u.Text(x, y+6, note, 13, false, u.T.Dim)
 		y += 32
 	}
 	for i, n := range f.list {
@@ -586,15 +625,12 @@ func (v *view) browseCard(u *window.UI, y, w int) int {
 		}
 	}
 	y += 44
-	cw, kw := u.ButtonWidth("Use this folder"), u.ButtonWidth("Back")
-	if u.Button("use", window.Rect{X: x, Y: y, W: cw, H: 34}, "Use this folder", window.Primary, true) {
-		f.path, f.typed, f.browsing, f.problem = f.at, true, false, ""
-		// the home folder itself cannot be synced: a folder in it
-		if home, _ := os.UserHomeDir(); within(real(home), real(f.at)) {
-			f.typed = false
-			v.suggest(f)
-			f.path = filepath.Join(f.at, filepath.Base(f.path))
-		}
+	if why != "" {
+		y += u.Paragraph(x, y, iw, why, 13, u.T.Warn) + 8
+	}
+	cw, kw := u.ButtonWidth(label), u.ButtonWidth("Back")
+	if u.Button("use", window.Rect{X: x, Y: y, W: cw, H: 34}, label, window.Primary, why == "") {
+		f.path, f.typed, f.browsing, f.problem = use, true, false, ""
 		u.ScrollTop("page")
 	}
 	if u.Button("up", window.Rect{X: x + cw + 8, Y: y, W: upw, H: 34}, "Up", window.Normal, f.at != "/") {

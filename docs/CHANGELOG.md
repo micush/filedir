@@ -1,5 +1,19 @@
 # Changelog
 
+## [v156] - 2026-12-31 — The folder browser says what it will pick
+
+### Fixed
+- In the Linux sync client, going into a folder with no folders in it showed "No folders in here." and "Use this folder", which read like a dead end. The button now names the folder (Use “sync”), and the screen says when the folder is empty or how many files it holds.
+- At the home folder the button says it will make a new folder there, and names it.
+- A folder that cannot be used (already synced, for one) says why, before the button is pressed. Client only; the servers need no update.
+
+### Verified
+- `gofmt`, `go vet`, `go test -race -count=1`, and `CGO_ENABLED=0` vet and test (all packages but `filesync/blake3`, whose tests do not build on arm64); builds for linux amd64, arm64, arm, 386 and riscv64.
+- The browser on a virtual X screen: a folder holding only files, and the home folder.
+
+### Not verified
+- On a real KDE or GNOME desktop.
+
 ## [v155] - 2026-12-31 — Adding a folder lists the server's folders at once
 
 ### Fixed
