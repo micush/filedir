@@ -103,11 +103,16 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	cfg.UseSecrets(&keyring{c: bus, attrs: map[string]string{"application": appID, "settings": filepath.Clean(*dir)}})
+	secret := func(application, label string) *keyring {
+		return &keyring{c: bus, label: label, attrs: map[string]string{"application": application, "settings": filepath.Clean(*dir)}}
+	}
+	cfg.UseSecrets(secret(appID, "filedir sync sign-in"))
 
 	ctx, quit := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer quit()
 	a := newApp(ctx, quit, bus, cfg, *dir, dlg)
+	// another application name: a search by the token's attributes must not find the password
+	a.pw.store = secret(appID+".Password", "filedir sync password")
 	bus.Export(appPath, dbus.Object{
 		Introspect: `<interface name="io.filedir.Sync"><method name="Show"/><method name="Quit"/></interface>`,
 		Methods: func(m *dbus.Message) (dbus.Reply, error) {

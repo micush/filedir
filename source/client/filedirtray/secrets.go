@@ -14,6 +14,7 @@ import (
 type keyring struct {
 	c     *dbus.Conn
 	attrs map[string]string
+	label string
 
 	mu      sync.Mutex
 	refused time.Time // when its dialog was last dismissed
@@ -142,7 +143,7 @@ func (k *keyring) Set(token string) bool {
 		return false
 	}
 	props := map[string]dbus.Variant{
-		ssItem + ".Label":      dbus.V("filedir sync sign-in"),
+		ssItem + ".Label":      dbus.V(k.label),
 		ssItem + ".Attributes": {Sig: "a{ss}", Value: k.attrs},
 	}
 	out, err := k.c.Call(ssName, coll, ssColl, "CreateItem", "a{sv}(oayays)b", props, []any{s, []byte{}, []byte(token), "text/plain"}, true)

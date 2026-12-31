@@ -31,6 +31,7 @@ const (
 	syncKeyContext = "filedir sync device token v1"
 	syncIdle       = 90 * 24 * time.Hour // a token not used for this long runs out
 	syncRenew      = 24 * time.Hour      // a token older than this is answered with a fresh one
+	syncRecheck    = 4 * time.Hour       // how long a sign-in lasts when only the password can check the account
 	syncPage       = 2000                // entries in one answer of the change feed
 	syncTokenHdr   = "X-Filedir-Token"
 )
@@ -42,6 +43,10 @@ type syncClaims struct {
 	Issued int64  `json:"i"`
 	Exp    int64  `json:"e"`
 	LDAP   bool   `json:"l,omitempty"`
+	// NoBind: a directory account with no service account to look it up with.  The token then ends after
+	// syncRecheck, is not renewed, and carries what the sign-in found (RO).
+	NoBind bool `json:"n,omitempty"`
+	RO     bool `json:"r,omitempty"`
 }
 
 func syncSign(key []byte, c syncClaims) string {
@@ -90,7 +95,7 @@ func (a *syncAccess) clear() {
 // syncLevelOf looks an account up again: the groups, and for an account of this machine whether it was locked, has
 // expired, or had its password changed since the sign-in (to the day: that is all the system records).
 func (w *WebServer) syncLevelOf(c syncClaims) (ok, ro bool) {
-	key := c.User + "\x00" + strconv.FormatInt(c.Born, 10) + "\x00" + strconv.FormatBool(c.LDAP)
+	key := c.User + "\x00" + strconv.FormatInt(c.Born, 10) + "\x00" + strconv.FormatBool(c.LDAP) + strconv.FormatBool(c.NoBind) + strconv.FormatBool(c.RO)
 	w.syncSeen.mu.Lock()
 	l, have := w.syncSeen.m[key]
 	w.syncSeen.mu.Unlock()
@@ -102,6 +107,8 @@ func (w *WebServer) syncLevelOf(c syncClaims) (ok, ro bool) {
 		if lc := pol.LdapFor(core.SiteFiles); lc.Enabled() && lc.HasBind() {
 			o := lc.LdapFind(c.User, "", false)
 			ok, ro = o.OK && !o.Failed, o.ReadOnly
+		} else if lc.Enabled() && c.NoBind {
+			ok, ro = true, c.RO // as the password showed, at most syncRecheck ago
 		}
 	} else if shadowStillGood(c.User, c.Born, time.Now()) {
 		var err error
@@ -165,7 +172,7 @@ func (w *WebServer) syncAuth(rw http.ResponseWriter, r *http.Request) (syncWho, 
 		core.JsonError(rw, http.StatusUnauthorized, "sign in")
 		return syncWho{}, false
 	}
-	if now.Unix()-c.Issued > int64(syncRenew/time.Second) {
+	if !c.NoBind && now.Unix()-c.Issued > int64(syncRenew/time.Second) {
 		n := c
 		n.Issued, n.Exp = now.Unix(), now.Add(syncIdle).Unix()
 		rw.Header().Set(syncTokenHdr, syncSign(key, n))
@@ -267,11 +274,6 @@ func (w *WebServer) handleSyncToken(rw http.ResponseWriter, r *http.Request) {
 	}
 	w.Release(false, keys...)
 	w.clearFailures(keys...)
-	if viaLDAP && !pol.LdapFor(core.SiteFiles).HasBind() {
-		// without it nothing can tell later that the account was closed
-		core.JsonError(rw, http.StatusForbidden, "sync needs the directory to have a service account (Users, LDAP)")
-		return
-	}
 	key := w.LinkKey(syncKeyContext)
 	if len(key) == 0 {
 		core.JsonError(rw, http.StatusServiceUnavailable, "this node has no key to sign with")
@@ -279,8 +281,15 @@ func (w *WebServer) handleSyncToken(rw http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	c := syncClaims{User: in.Username, Device: RandToken(), Born: now.Unix(), Issued: now.Unix(), Exp: now.Add(syncIdle).Unix(), LDAP: viaLDAP}
+	out := map[string]any{"user": c.User, "read_only": ro}
+	if viaLDAP && !pol.LdapFor(core.SiteFiles).HasBind() {
+		// without one nothing but the password can tell later that the account was closed: ask for it again soon
+		c.NoBind, c.RO, c.Exp = true, ro, now.Add(syncRecheck).Unix()
+		out["recheck_seconds"] = int(syncRecheck / time.Second)
+	}
+	out["token"] = syncSign(key, c)
 	core.Infof("web: login: %q signed in a sync client (%q) from %s (%s)", in.Username, cut(in.Device, 64), ip, AccessWord(ro))
-	syncOK(rw, map[string]any{"token": syncSign(key, c), "user": c.User, "read_only": ro})
+	syncOK(rw, out)
 }
 
 func cut(s string, n int) string {

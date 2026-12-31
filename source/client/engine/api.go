@@ -83,6 +83,9 @@ func ServerCert(ctx context.Context, server string) (pin string, trusted bool, e
 // ErrSignIn: the server wants the name and password again.
 var ErrSignIn = errors.New("sign in again")
 
+// ErrRefused: the server did not take the name and password.
+var ErrRefused = errors.New("the name or password is wrong, or the account may not use files")
+
 // apiError is an answer that is not a success.
 type apiError struct {
 	Code   int
@@ -105,6 +108,7 @@ type Client struct {
 	mu      sync.Mutex
 	token   string
 	onToken func(string) // told when the server hands out a fresh token
+	recheck time.Duration
 
 	hc    *http.Client
 	sleep func(context.Context, time.Duration) error
@@ -297,7 +301,7 @@ func (c *Client) SignIn(ctx context.Context, user, password, device string) (rea
 	if res.StatusCode != http.StatusOK {
 		e := readError(res, rd)
 		if res.StatusCode == http.StatusUnauthorized {
-			return false, errors.New("the name or password is wrong, or the account may not use files")
+			return false, ErrRefused
 		}
 		return false, e
 	}
@@ -305,13 +309,25 @@ func (c *Client) SignIn(ctx context.Context, user, password, device string) (rea
 		Data struct {
 			Token    string `json:"token"`
 			ReadOnly bool   `json:"read_only"`
+			Recheck  int    `json:"recheck_seconds"`
 		}
 	}
 	if err := json.NewDecoder(rd).Decode(&env); err != nil || env.Data.Token == "" {
 		return false, errors.New("that does not look like a filedir server")
 	}
+	c.mu.Lock()
+	c.recheck = time.Duration(env.Data.Recheck) * time.Second
+	c.mu.Unlock()
 	c.setToken(env.Data.Token)
 	return env.Data.ReadOnly, nil
+}
+
+// Recheck is how long the last SignIn lasts when the server has to see the password again after it; 0 when the
+// sign-in stays.
+func (c *Client) Recheck() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.recheck
 }
 
 // SignOut takes the token back.

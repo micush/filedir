@@ -1,5 +1,23 @@
 # Changelog
 
+## [v151] - 2026-12-31 — The sync app signs in directory accounts without a service account
+
+### Fixed
+- An Active Directory (LDAP) account can use the sync client without a directory service account. Before, the server refused it after accepting the password.
+
+### Changed
+- For such an account the sign-in lasts four hours. The Linux app keeps the password in the desktop keyring and signs in again by itself, so an account that is disabled or has a new password is cut off within four hours. Without a keyring the password is only held in memory and is asked for again after a restart.
+- The `filedir-sync` command does not sign in again by itself: run `login` again after four hours.
+
+### Upgrade
+- Upgrade every node, then the app. A v149 or v150 app can sign in but asks for the password again every four hours.
+
+### Verified
+- `gofmt`, `go vet`, `go test -race` and the `CGO_ENABLED=0` tests pass, except `filesync/blake3`, whose tests do not build on arm64 (as before). Cross-builds for amd64, arm64, arm, 386 and riscv64. Real PAM through the sync sign-in: a member of the files group is let in; a wrong password, a user outside the group and root are refused. Sign-in and renewal for a directory account against a stand-in LDAP server.
+
+### Not verified
+- Against a real Active Directory (tests use a stand-in LDAP server). KWallet. The app's four-hour renewal on a desktop with a real four hours passing.
+
 ## [v150] - 2026-12-31 — System files of macOS, Windows and Linux are always left out
 
 ### Changed

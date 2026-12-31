@@ -4,11 +4,11 @@ For a program that keeps a folder on a person's computer the same as a filedir f
 
 ## Signing in
 
-`POST /api/sync/token` with `{"username", "password", "device"}` answers `{"data": {"token", "user", "read_only"}}`. Send the token as `Authorization: Bearer <token>` from then on and do not keep the password. When an answer has an `X-Filedir-Token` header, keep that token instead of the old one. `401` means sign in again.
+`POST /api/sync/token` with `{"username", "password", "device"}` answers `{"data": {"token", "user", "read_only"}}`. Send the token as `Authorization: Bearer <token>` from then on and do not keep the password (unless `recheck_seconds` says otherwise, below). When an answer has an `X-Filedir-Token` header, keep that token instead of the old one. `401` means sign in again.
 
-The same accounts and groups as the Files page; no SSO. A directory (LDAP) account needs the directory to have a service account. A token ends:
+The same accounts and groups as the Files page; no SSO. A directory (LDAP) account works with or without a directory service account. Without one the server cannot ask the directory about the account later, so the answer to the sign-in also has `recheck_seconds` (four hours): the token is not renewed and stops working after that, and the program signs in again with the password to go on. A program that cannot keep the password safely asks the person again. A token ends:
 
-- after 90 days without use;
+- after 90 days without use (four hours after the sign-in where `recheck_seconds` was given);
 - at `POST /api/sync/signout`;
 - when the account's password is changed or the account is deleted under Users;
 - for an account of the host: when it is locked, expired, or its password was changed on a later day than the sign-in (by any tool);

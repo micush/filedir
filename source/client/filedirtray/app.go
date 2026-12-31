@@ -27,6 +27,7 @@ type app struct {
 	dlg   *dialogs
 	tray  *tray
 	watch *watcher
+	pw    password
 	now   chan struct{} // sync without waiting
 
 	talking sync.Mutex // one dialog at a time
@@ -133,6 +134,12 @@ func (a *app) pass(asked bool) {
 	defer a.passing.Unlock()
 	token := a.cfg.SignIn()
 	a.mu.Lock()
+	idle := a.paused || len(a.pairs) == 0
+	a.mu.Unlock()
+	if token == "" && !idle && a.signInAgain() {
+		token = a.cfg.SignIn()
+	}
+	a.mu.Lock()
 	pairs := append([]engine.Pair(nil), a.pairs...)
 	if a.paused || token == "" || len(pairs) == 0 {
 		a.mu.Unlock()
@@ -160,6 +167,12 @@ func (a *app) pass(asked bool) {
 		a.mu.Unlock()
 		s := &engine.Syncer{Client: client, Pair: p, StateFile: a.cfg.StateFile(p), AllowDeletes: allow, Name: host}
 		res, err := s.Run(ctx)
+		if errors.Is(err, engine.ErrSignIn) && a.signInAgain() {
+			a.report(p, res)
+			client = a.cfg.Client()
+			s = &engine.Syncer{Client: client, Pair: p, StateFile: a.cfg.StateFile(p), AllowDeletes: allow, Name: host}
+			res, err = s.Run(ctx)
+		}
 		a.watch.add(p.Local) // for the folders that came
 		a.report(p, res)
 		if ctx.Err() != nil {
@@ -184,6 +197,8 @@ func (a *app) pass(asked bool) {
 		case errors.Is(err, engine.ErrNoFolder):
 			trouble = filepath.Base(where) + ": the folder is not there"
 			a.once("gone "+where, "Folder not found", where+" is not there. Nothing was done.")
+		case errors.Is(err, engine.ErrSignIn) && a.pw.pending():
+			trouble = "Signing in again did not work yet" // no network, or refused: signInAgain says which
 		case errors.Is(err, engine.ErrSignIn):
 			a.cfg.Forget()
 			a.once("signin", "Sign in again", "filedir no longer accepts this sign-in. Open filedir Sync.")
@@ -461,13 +476,13 @@ func (a *app) signIn() {
 		if user, ok = a.dlg.input("User name", user); !ok {
 			return
 		}
-		password, ok := a.dlg.password("Password of " + user)
+		secret, ok := a.dlg.password("Password of " + user)
 		if !ok {
 			return
 		}
 		client := engine.NewClient(server, "", opt, nil)
 		host, _ := os.Hostname()
-		readOnly, err := client.SignIn(a.ctx, user, password, host)
+		readOnly, err := client.SignIn(a.ctx, user, secret, host)
 		if err != nil {
 			a.dlg.info("Not signed in: " + err.Error())
 			continue
@@ -488,6 +503,11 @@ func (a *app) signIn() {
 		a.trouble = ""
 		delete(a.told, "signin")
 		a.mu.Unlock()
+		if client.Recheck() > 0 {
+			a.pw.keep(secret)
+		} else {
+			a.pw.drop()
+		}
 		resume()
 		if err != nil {
 			a.dlg.info("The settings cannot be saved: " + err.Error())
@@ -513,7 +533,11 @@ func (a *app) signOut() {
 	defer resume()
 	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
 	defer cancel()
+	a.pw.drop()
 	err := a.cfg.Client().SignOut(ctx)
+	if errors.Is(err, engine.ErrSignIn) {
+		err = nil // it had run out already
+	}
 	if ferr := a.cfg.Forget(); ferr != nil {
 		err = ferr
 	}
@@ -569,6 +593,9 @@ func (a *app) addFolder() {
 	ctx, cancel := context.WithTimeout(a.ctx, time.Minute)
 	defer cancel()
 	list, _, err := a.cfg.Client().Folders(ctx)
+	if errors.Is(err, engine.ErrSignIn) && a.signInAgain() {
+		list, _, err = a.cfg.Client().Folders(ctx)
+	}
 	if err != nil {
 		a.dlg.info("Cannot list the folders: " + err.Error())
 		return

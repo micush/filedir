@@ -109,9 +109,13 @@ func run(ctx context.Context, args []string) error {
 		password := line("Password: ")
 		echo(true)
 		fmt.Fprintln(os.Stderr)
-		ro, err := cfg.Client().SignIn(ctx, *user, password, host)
+		client := cfg.Client()
+		ro, err := client.SignIn(ctx, *user, password, host)
 		if err != nil {
 			return err
+		}
+		if d := client.Recheck(); d > 0 {
+			fmt.Printf("This sign-in lasts %v: the server has no directory service account. The app signs in again by itself; this command does not.\n", d)
 		}
 		if ro {
 			fmt.Println("Signed in. This account can only read.")
