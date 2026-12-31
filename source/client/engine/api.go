@@ -298,6 +298,9 @@ func (c *Client) SignIn(ctx context.Context, user, password, device string) (rea
 		return false, err
 	}
 	defer rd.Close()
+	if res.StatusCode == http.StatusNotFound {
+		return false, errors.New("there is no filedir files site at this address")
+	}
 	if res.StatusCode != http.StatusOK {
 		e := readError(res, rd)
 		if res.StatusCode == http.StatusUnauthorized {

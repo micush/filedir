@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -190,6 +189,7 @@ func (a *app) pass(asked bool) {
 		case err == nil:
 			a.forget("mass " + where)
 			a.forget("gone " + where)
+			a.forget("trouble " + where)
 			a.forget("signin")
 		case errors.Is(err, engine.ErrMassDelete):
 			a.once("mass "+where, "Syncing stopped for "+filepath.Base(where),
@@ -205,6 +205,7 @@ func (a *app) pass(asked bool) {
 		default:
 			trouble = filepath.Base(where) + ": " + err.Error()
 			fmt.Fprintln(os.Stderr, where+":", err)
+			a.once("trouble "+where, "Syncing "+filepath.Base(where)+" failed", err.Error())
 		}
 		if errors.Is(err, engine.ErrSignIn) {
 			break
@@ -396,19 +397,6 @@ func (a *app) allowDeletes(p engine.Pair) {
 	a.poke()
 }
 
-// serverAddress tidies what was typed.
-func serverAddress(s string) (string, error) {
-	s = strings.TrimSpace(s)
-	if !strings.Contains(s, "://") {
-		s = "https://" + s
-	}
-	s = strings.TrimRight(s, "/")
-	if host, ok := strings.CutPrefix(s, "https://"); !ok || host == "" {
-		return "", errors.New("the server address starts with https://")
-	}
-	return s, nil
-}
-
 // trust settles how the server's certificate is checked; false: the person backed out.
 func (a *app) trust(server string) (engine.TLSOptions, bool) {
 	var opt engine.TLSOptions
@@ -458,7 +446,7 @@ func (a *app) signIn() {
 	if !ok {
 		return
 	}
-	server, err := serverAddress(typed)
+	server, err := engine.ServerURL(typed)
 	if err != nil {
 		a.dlg.info(err.Error())
 		return
@@ -589,6 +577,19 @@ func hasFiles(dir string) bool {
 	return false
 }
 
+// leafName names the folder made on this computer for a folder of the server, or a part of one.  A server's folder
+// may be called "/", which names nothing here.
+func leafName(id, sub string) string {
+	name := id
+	if sub != "" {
+		name = sub
+	}
+	if name = filepath.Base(name); name == "/" || name == "." || name == ".." {
+		return "filedir"
+	}
+	return name
+}
+
 func (a *app) addFolder() {
 	ctx, cancel := context.WithTimeout(a.ctx, time.Minute)
 	defer cancel()
@@ -613,21 +614,28 @@ func (a *app) addFolder() {
 		return
 	}
 	id := names[n]
-	sub, ok := a.dlg.input("Subfolder to sync (empty: all of "+id+")", "")
-	if !ok {
+	inside, err := a.cfg.Client().Subfolders(ctx, id)
+	if err != nil {
+		a.dlg.info("Cannot list the folders: " + err.Error())
 		return
 	}
-	sub = strings.Trim(strings.TrimSpace(sub), "/")
+	sub := ""
+	if len(inside) > 0 {
+		n, ok := a.dlg.choose("What of the server's folder should be synced?", append([]string{"All of it"}, inside...))
+		if !ok {
+			return
+		}
+		if n > 0 {
+			sub = inside[n-1]
+		}
+	}
 	home, _ := os.UserHomeDir()
 	dir, ok := a.dlg.directory(home)
 	if !ok {
 		return
 	}
 	dir = filepath.Clean(dir)
-	leaf := id
-	if sub != "" {
-		leaf = filepath.Base(sub)
-	}
+	leaf := leafName(id, sub)
 	if d := real(dir); within(real(home), d) {
 		dir = filepath.Join(dir, leaf) // the home folder was chosen: a folder in it
 	}

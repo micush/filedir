@@ -1,5 +1,22 @@
 # Changelog
 
+## [v152] - 2026-12-31 — The sync app: a folder named "/", and a WebDAV address
+
+### Fixed
+- A server folder named `/`: choosing the home folder was refused and nothing was set up. The app now makes a folder named `filedir` in the chosen place.
+- A WebDAV address (`…/dav/`) typed as the server said the name or password was wrong. The app and `filedir-sync` now drop the `/dav` part, and anything after `#` or `?`. An address with no sync service says so.
+- Adding a folder asked for a "Subfolder" as typed text, which read like the destination. A path typed there that the server did not have synced nothing and said nothing. The server's folders are now picked from a list, and the folder chooser that follows is titled "Folder on this computer to sync into". A folder already set up this way has to be removed (**Stop syncing a folder…**) and added again.
+- A sync that failed only changed the tray menu. It now also shows a notification.
+
+### Upgrade
+- Only the sync client changed. Install the new app; the servers can stay on v151.
+
+### Verified
+- `gofmt`, `go vet`, `go test -race` and the `CGO_ENABLED=0` tests pass, except `filesync/blake3`, whose tests do not build on arm64 (as before). Cross-builds for amd64, arm64, arm, 386 and riscv64. The app run against a test server with a folder named `/`, a `/dav/` address and the home folder chosen: the files arrived (dialogs answered by a script), in `~/filedir` for all of the folder and `~/sub` for one folder picked from the list.
+
+### Not verified
+- On a real KDE desktop. The new notification.
+
 ## [v151] - 2026-12-31 — The sync app signs in directory accounts without a service account
 
 ### Fixed

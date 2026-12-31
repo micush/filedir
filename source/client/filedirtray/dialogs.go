@@ -63,10 +63,12 @@ func (d *dialogs) password(label string) (string, bool) {
 }
 
 func (d *dialogs) directory(start string) (string, bool) {
+	// the window's title is all a folder chooser can say; the last one given counts
+	const where = "--title=Folder on this computer to sync into"
 	if d.kde {
-		return d.run("--getexistingdirectory", start)
+		return d.run(where, "--getexistingdirectory", start)
 	}
-	return d.run("--file-selection", "--directory", "--filename="+start+"/")
+	return d.run(where, "--file-selection", "--directory", "--filename="+start+"/")
 }
 
 // choose returns the index of the option picked.

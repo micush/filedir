@@ -11,11 +11,10 @@ import (
 	"filedir/client/engine"
 )
 
-func TestServerAddress(t *testing.T) {
-	for in, want := range map[string]string{"files.lan": "https://files.lan", " https://files.lan:8443/ ": "https://files.lan:8443", "http://files.lan": "", "https://": "", "": ""} {
-		got, err := serverAddress(in)
-		if got != want || (err == nil) != (want != "") {
-			t.Errorf("%q: %q, %v", in, got, err)
+func TestLeafName(t *testing.T) {
+	for _, c := range [][3]string{{"/", "", "filedir"}, {"docs", "", "docs"}, {"/", "a/b", "b"}, {"docs", "..", "filedir"}} {
+		if got := leafName(c[0], c[1]); got != c[2] {
+			t.Errorf("%q %q: %q, want %q", c[0], c[1], got, c[2])
 		}
 	}
 }

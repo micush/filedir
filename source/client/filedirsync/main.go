@@ -76,8 +76,8 @@ func run(ctx context.Context, args []string) error {
 		if *server == "" || *user == "" {
 			return errors.New("login needs --server and --user")
 		}
-		if !strings.HasPrefix(*server, "https://") {
-			return errors.New("the server address starts with https://")
+		if *server, err = engine.ServerURL(*server); err != nil {
+			return err
 		}
 		opt := engine.TLSOptions{Insecure: *insecure}
 		if *insecure {
