@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -172,6 +173,27 @@ func (f *Folder) Changes(after int64, limit int, under []string) (out []Change, 
 		out = append(out, c)
 	}
 	return out, max, false
+}
+
+// Dirs lists the folders the change feed would tell of, sorted: one pass over the index, for a client that asks a
+// person to choose one.  Reading the whole feed for them takes long on a large folder.
+func (f *Folder) Dirs() []string {
+	var all []string
+	f.ix.mu.RLock()
+	for name, fi := range f.ix.files {
+		if fi.Kind == KDir && !fi.Deleted {
+			all = append(all, name)
+		}
+	}
+	f.ix.mu.RUnlock()
+	out := []string{}
+	for _, name := range all {
+		if ValidName(name) == nil && !f.ignored(name, true) {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func within(name string, under []string) bool {

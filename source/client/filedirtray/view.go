@@ -52,7 +52,8 @@ type addForm struct {
 	folders []string
 	folder  int // -1: not picked
 	subs    []string
-	sub     int // 0: all of it
+	finding bool // the folders inside are being listed
+	sub     int  // 0: all of it
 	path    string
 	typed   bool // the person changed the path: it is left alone
 	loading bool
@@ -344,7 +345,7 @@ func (v *view) startAdd() {
 
 // pickFolder is called with view.mu held.
 func (v *view) pickFolder(f *addForm, i int) {
-	f.folder, f.sub, f.subs, f.problem = i, 0, nil, ""
+	f.folder, f.sub, f.subs, f.problem, f.finding = i, 0, nil, "", true
 	v.suggest(f)
 	a, id := v.a, f.folders[i]
 	go func() {
@@ -353,7 +354,7 @@ func (v *view) pickFolder(f *addForm, i int) {
 		subs, err := a.cfg.Client().Subfolders(ctx, id)
 		v.mu.Lock()
 		if f.folder == i {
-			f.subs = subs
+			f.subs, f.finding = subs, false
 			if err != nil {
 				f.problem = "Cannot list the folders: " + err.Error()
 			}
@@ -447,8 +448,11 @@ func (v *view) addCard(u *window.UI, y, w int) int {
 		}
 		y += h + 14
 	}
-	if len(f.subs) > 0 {
+	if f.finding || len(f.subs) > 0 {
 		u.Text(x, y, "What of it", 14, true, u.T.Text)
+		if f.finding {
+			u.Text(x+u.Width("What of it", 14, true)+10, y, "Looking for folders…", 13, false, u.T.Dim)
+		}
 		y += 24
 		h, i := options(u, "sub", x, y, iw, append([]string{"All of it"}, f.subs...), f.sub)
 		if i >= 0 {
@@ -522,7 +526,7 @@ func (v *view) cardHeight(u *window.UI, f *addForm, iw int) int {
 	case len(f.folders) > 0:
 		h += list(len(f.folders))
 	}
-	if len(f.subs) > 0 {
+	if f.finding || len(f.subs) > 0 {
 		h += 24 + list(len(f.subs)+1)
 	}
 	if f.folder >= 0 {

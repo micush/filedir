@@ -164,6 +164,17 @@ func TestSyncAPI(t *testing.T) {
 	if d := c.changes("&path=sub"); len(d.Entries) != 2 {
 		t.Fatalf("one subfolder: %+v", d.Entries)
 	}
+	var list struct {
+		Dirs []string `json:"dirs"`
+	}
+	if r := c.do("GET", "/api/sync/dirs?folder=docs", nil); r.code != 200 {
+		t.Fatalf("dirs: %d %s", r.code, r.raw)
+	} else {
+		r.get(&list)
+	}
+	if strings.Join(list.Dirs, ",") != "sub" {
+		t.Fatalf("dirs: %q", list.Dirs)
+	}
 	if d := c.changes("&cursor=other.node.1.1"); !d.Reset || len(d.Entries) != 3 {
 		t.Fatalf("a cursor from elsewhere: %+v", d)
 	}

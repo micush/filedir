@@ -299,3 +299,31 @@ func TestSyncClientBadNetwork(t *testing.T) {
 	}
 	t.Logf("%d requests through the bad line", cut.cuts.Load())
 }
+
+// The folders to choose among come in one request; a server without it (v154 and before) has them in the change feed.
+func TestSyncClientSubfolders(t *testing.T) {
+	e := newSiteEnv(t, true)
+	old := false
+	asked := map[string]int{}
+	front := e.site.Config.Handler
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked[r.URL.Path]++
+		if old && r.URL.Path == "/api/sync/dirs" {
+			http.NotFound(w, r)
+			return
+		}
+		front.ServeHTTP(w, r)
+	}))
+	defer proxy.Close()
+	c := newComputer(t, proxy.URL, "pat", "one", "", engine.TLSOptions{}).s.Client
+	for _, old = range []bool{false, true} {
+		clear(asked)
+		got, err := c.Subfolders(context.Background(), "docs")
+		if err != nil || strings.Join(got, ",") != "sub" {
+			t.Fatalf("old %v: %q %v", old, got, err)
+		}
+		if feed := asked["/api/sync/changes"] > 0; feed != old {
+			t.Fatalf("old %v: the change feed read: %v", old, feed)
+		}
+	}
+}

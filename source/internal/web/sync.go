@@ -198,6 +198,7 @@ func (w *WebServer) syncRoutes(mux *http.ServeMux, on func(http.Handler) http.Ha
 	handle("POST /api/sync/signout", false, w.handleSyncSignout)
 	handle("GET /api/sync/folders", false, w.handleSyncFolders)
 	handle("GET /api/sync/changes", false, w.handleSyncChanges)
+	handle("GET /api/sync/dirs", false, w.handleSyncDirs)
 	handle("GET /api/sync/blocks", false, w.handleSyncBlocks)
 	handle("GET /api/sync/file", false, w.handleSyncFile)
 	handle("POST /api/sync/upload/begin", true, w.handleSyncUploadBegin)
@@ -319,6 +320,13 @@ func (w *WebServer) handleSyncFolders(rw http.ResponseWriter, r *http.Request, w
 		list = append(list, map[string]any{"id": st.ID, "ignore": f.Cfg.Ignore, "max_file_mb": f.Cfg.MaxFileMB})
 	}
 	syncOK(rw, map[string]any{"folders": list, "user": who.claims.User, "read_only": who.ro})
+}
+
+// handleSyncDirs names the folders inside a folder, without its files.
+func (w *WebServer) handleSyncDirs(rw http.ResponseWriter, r *http.Request, who syncWho) {
+	if f := w.fdFolderOf(rw, r.URL.Query().Get("folder")); f != nil {
+		syncOK(rw, map[string]any{"dirs": f.F.Dirs()})
+	}
 }
 
 // handleSyncChanges is the change feed.  The cursor names the node and its index, so one that was made elsewhere, or

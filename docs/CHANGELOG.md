@@ -1,5 +1,19 @@
 # Changelog
 
+## [v155] - 2026-12-31 — Adding a folder lists the server's folders at once
+
+### Fixed
+- In the Linux sync client, "What of it" took a long time to appear when adding a folder: the app read the server's whole file list to pick out the folders. The server now has `GET /api/sync/dirs`, which names only the folders. **Update the servers for the speed**; with an older server the app reads the file list as before.
+- The box appears at once, says "Looking for folders…" while it waits, and "All of it" can be chosen meanwhile.
+
+### Verified
+- `gofmt`, `go vet`, `go test -race -count=1`, `TestSoakConverges` seeds 1..12, and `CGO_ENABLED=0` vet and test (all packages but `filesync/blake3`, whose tests do not build on arm64); builds for linux amd64, arm64, arm, 386 and riscv64.
+- Tests for the new request, and for the app against a server without it.
+- Timed on a synthetic index of 300,000 files: reading the change feed took 14 s in 150 requests; the folder list took 15 ms.
+
+### Not verified
+- On the user's cluster, or on a real KDE or GNOME desktop.
+
 ## [v154] - 2026-12-31 — Sync client shows the file it is on
 
 ### Added
