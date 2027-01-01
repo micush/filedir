@@ -274,6 +274,7 @@ func (w *WebServer) Apply(cfg core.WebConfig) {
 		MaxHeaderBytes:    16 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0),
 	}
+	TuneHTTP2(srv)
 	ctx, cancel := context.WithCancel(context.Background())
 	w.srv, w.cancel = srv, cancel
 	cc := cfg
@@ -1186,4 +1187,10 @@ func pamServiceExists(name string) bool {
 		}
 	}
 	return false
+}
+
+// TuneHTTP2 lets more of an upload be on its way at once.  A client sends all its files down one HTTP/2 connection,
+// and Go's server takes 1 MB of it per round trip unless told otherwise: under 80 Mbps at 100 ms, however fast the link.
+func TuneHTTP2(srv *http.Server) {
+	srv.HTTP2 = &http.HTTP2Config{MaxReceiveBufferPerConnection: 8 << 20, MaxReceiveBufferPerStream: 4 << 20}
 }

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Config is what the client remembers: the server, the sign-in and the folders.  The file holds the token, never the
@@ -25,12 +26,15 @@ type Config struct {
 	// FollowLinks: sync what symbolic links lead to.
 	FollowLinks bool `json:"follow_links,omitempty"`
 	DownMbps    int  `json:"down_mbps,omitempty"`
+	// NoCompress: files go as they are.  Unset, they are compressed where that helps.
+	NoCompress bool `json:"no_compress,omitempty"`
 
 	mu      sync.Mutex
 	dir     string
 	secrets SecretStore
 	up      Limiter
 	down    Limiter
+	plain   atomic.Bool // NoCompress, as the clients see it
 }
 
 // Limits returns the speed limits in Mbps.
@@ -54,6 +58,21 @@ func (c *Config) Follows() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.FollowLinks
+}
+
+// Compresses says whether files are compressed on the way.
+func (c *Config) Compresses() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.NoCompress
+}
+
+// SetCompress turns compression on or off, for what is on its way too, and saves it.
+func (c *Config) SetCompress(on bool) error {
+	return c.Update(func() {
+		c.NoCompress = !on
+		c.plain.Store(!on)
+	})
 }
 
 // How many files may move at once, and how many do unless chosen.
@@ -181,6 +200,7 @@ func (c *Config) Save() error {
 func (c *Config) Client() *Client {
 	c.mu.Lock()
 	server, token, opt := c.Server, c.Token, c.TLS
+	c.plain.Store(c.NoCompress)
 	c.mu.Unlock()
 	cl := NewClient(server, token, opt, func(t string) {
 		c.mu.Lock()
@@ -189,6 +209,7 @@ func (c *Config) Client() *Client {
 		c.Save()
 	})
 	cl.up, cl.down = &c.up, &c.down
+	cl.plain = &c.plain
 	return cl
 }
 

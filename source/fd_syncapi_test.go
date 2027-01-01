@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -242,6 +243,22 @@ func TestSyncAPI(t *testing.T) {
 		t.Fatal("wrong content put in place")
 	}
 
+	// a small file in one request: what begin refuses is refused here too
+	put := func(path, data, base, rev string) syncRes {
+		q := url.Values{"folder": {"docs"}, "path": {path}, "base": {base}, "rev": {rev}}
+		return c.do("POST", "/api/sync/upload/put?"+q.Encode(), []byte(data))
+	}
+	want("put", put("put.txt", "whole", "", revOf(t, "whole")), 200)
+	want("put again", put("put.txt", "whole", "", revOf(t, "whole")), 200)
+	want("put over another", put("put.txt", "other", "", revOf(t, "other")), 409)
+	want("put wrong content", put("bad.txt", "evil", "", revOf(t, "good")), 422)
+	want("put outside", put("../x", "x", "", revOf(t, "x")), 400)
+	want("put the folder's own data", put(".filedir/x", "x", "", revOf(t, "x")), 400)
+	want("put too large", put("big", strings.Repeat("x", 8<<20+1), "", revOf(t, "x")), 413)
+	if disk("put.txt") != "whole" || disk("bad.txt") != "" || disk("big") != "" {
+		t.Fatal("put left the wrong files")
+	}
+
 	// rename, mkdir, delete; each may be sent twice
 	ren := map[string]string{"folder": "docs", "from": "new.txt", "to": "sub/new.txt", "base": revOf(t, "sooner")}
 	want("rename", c.do("POST", "/api/sync/rename", ren), 200)
@@ -271,6 +288,7 @@ func TestSyncAPI(t *testing.T) {
 	ro := signIn(t, e, "rita")
 	want("read-only reads", ro.do("GET", "/api/sync/file?folder=docs&path=sub/b.txt", nil), 200)
 	want("read-only writes", ro.upload("ro.txt", "x", ""), 403)
+	want("read-only puts", ro.do("POST", "/api/sync/upload/put?folder=docs&path=ro.txt&base=&rev="+revOf(t, "x"), []byte("x")), 403)
 	want("read-only deletes", ro.do("POST", "/api/sync/delete", del), 403)
 
 	// taken back: by signing out, and when the account changes

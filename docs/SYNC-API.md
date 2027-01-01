@@ -37,13 +37,18 @@ Every write names what the client last saw (`base`). If the server has something
 
 | Call | Body |
 |---|---|
+| `POST /api/sync/upload/put?folder=&path=&base=&rev=` | a whole file of up to 8 MiB as the body: begin, the bytes and finish in one request. `413`: larger. `503`: it is being sent already. Offered when `folders` answers `put: true` |
 | `POST /api/sync/upload/begin` | `{folder, path, size, base, rev}`: `rev` of what is being sent. Answers `id` and `offset`, or `done` when it is there already |
 | `POST /api/sync/upload/chunk?id=&offset=` | the next bytes |
+| `POST /api/sync/upload/zchunk?id=&offset=` | `chunk` with a gzip body; `offset` counts the file's own bytes |
+| `POST /api/sync/upload/zput?folder=&path=&base=&rev=&size=` | `put` with a gzip body; `size` is the file's |
 | `POST /api/sync/upload/finish` | `{id}`. `409` with `offset`: not all here; `409` with `rev`: changed on the server; `422`: what arrived is not `rev` |
 | `POST /api/sync/mkdir` | `{folder, path}` |
 | `POST /api/sync/delete` | `{folder, path, base}`. A folder (`base: "dir"`) only when nothing synced is left in it |
 | `POST /api/sync/rename` | `{folder, from, to, base}`; `to` must be free |
 
-Any of these may be sent again when its answer was lost. An upload is taken up by calling `begin` again with the same body: `offset` says where to go on. Uploads are held by one node; on another the upload starts over. What is replaced or deleted goes to the folder's trash. Ignored names are refused.
+Any of these may be sent again when its answer was lost. An upload is taken up by calling `begin` again with the same body: `offset` says where to go on. What arrived of a `put` that broke off is part of the same upload. A node that has no `put` answers it `404`.
+
+**Compression.** `zput` and `zchunk` are offered when `folders` answers `gzip: true`; a node without them answers `404` or `405`. `GET /api/sync/file` with `gzip=1` and `Accept-Encoding: gzip` may answer with `Content-Encoding: gzip` (`206` and `Content-Range` for a `Range` of the form `bytes=n-`), unless the file would hardly shrink. Speed limits count the compressed bytes. Uploads are held by one node; on another the upload starts over. What is replaced or deleted goes to the folder's trash. Ignored names are refused.
 
 On `429` or `503` wait as `Retry-After` says.

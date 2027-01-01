@@ -653,39 +653,81 @@ func (s *Syncer) carryOut(ctx context.Context, steps []step) error {
 			s.skip(st.name, err.Error())
 		}
 	}
-	for _, st := range before {
-		if failed() {
-			break
-		}
-		one(st)
-	}
-	work := make(chan step)
-	var wg sync.WaitGroup
-	for n, end := 0, max(1, min(s.Parallel, len(moves))); n < end; n++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for st := range work {
-				if !failed() {
-					one(st)
-				}
+	inTurn := func(list []step) {
+		for _, st := range list {
+			if failed() {
+				break
 			}
-		}()
-	}
-	for _, st := range moves {
-		if failed() {
-			break
+			one(st)
 		}
-		work <- st
 	}
-	close(work)
-	wg.Wait()
+	atOnce := func(list []step) {
+		work := make(chan step)
+		var wg sync.WaitGroup
+		for n, end := 0, max(1, min(s.Parallel, len(list))); n < end; n++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for st := range work {
+					if !failed() {
+						one(st)
+					}
+				}
+			}()
+		}
+		for _, st := range list {
+			if failed() {
+				break
+			}
+			work <- st
+		}
+		close(work)
+		wg.Wait()
+	}
+	// Making and removing on the server costs a round trip each, so those go side by side too.  A folder has to be
+	// there before what is in it, and has to be emptied before it goes: folders are taken one depth at a time.
+	byDepth := func(list []step, deepestFirst bool) {
+		levels := map[int][]step{}
+		var depths []int
+		for _, st := range list {
+			d := strings.Count(st.name, "/")
+			if levels[d] == nil {
+				depths = append(depths, d)
+			}
+			levels[d] = append(levels[d], st)
+		}
+		sort.Ints(depths)
+		if deepestFirst {
+			sort.Sort(sort.Reverse(sort.IntSlice(depths)))
+		}
+		for _, d := range depths {
+			atOnce(levels[d])
+		}
+	}
+	var first, newFolders, gone, goneFolders, last []step
+	for _, st := range before {
+		if st.act == actUpload {
+			newFolders = append(newFolders, st)
+		} else {
+			first = append(first, st)
+		}
+	}
 	for _, st := range after {
-		if failed() {
-			break
+		switch {
+		case st.act != actDeleteThere:
+			last = append(last, st)
+		case st.there == revDir:
+			goneFolders = append(goneFolders, st)
+		default:
+			gone = append(gone, st)
 		}
-		one(st)
 	}
+	inTurn(first)
+	byDepth(newFolders, false)
+	atOnce(moves)
+	atOnce(gone)
+	byDepth(goneFolders, true)
+	inTurn(last)
 	return firstErr
 }
 

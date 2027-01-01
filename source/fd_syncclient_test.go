@@ -463,7 +463,7 @@ func TestSyncClientLimits(t *testing.T) {
 	}
 	limited(up, 2, 0)
 	limited(down, 0, 2)
-	up.write("paced.bin", strings.Repeat("z", 500000)) // two seconds at 2 Mbps
+	up.write("paced.bin", noise(500000, 9)) // two seconds at 2 Mbps: noise, so that it crosses as long as it is
 	for _, c := range []*computer{up, down} {
 		start := time.Now()
 		c.sync()

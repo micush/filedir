@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -19,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -110,13 +112,19 @@ type Client struct {
 	onToken func(string) // told when the server hands out a fresh token
 	recheck time.Duration
 
-	hc    *http.Client
-	sleep func(context.Context, time.Duration) error
-	tries int
-	stall time.Duration // a transfer with nothing moving for this long is broken off
-	chunk int
-	up    *Limiter // of the files' own bytes; nil: none
-	down  *Limiter
+	hc     *http.Client
+	sleep  func(context.Context, time.Duration) error
+	tries  int
+	stall  time.Duration // a transfer with nothing moving for this long is broken off
+	chunk  int           // the most of a file in one request
+	put    int           // a file up to this size goes up in one request
+	canPut atomic.Bool   // and the server takes it that way
+	canZip atomic.Bool   // and compressed
+	plain  *atomic.Bool  // set: nothing is compressed; nil or unset: files are, where it helps
+
+	upRate, downRate atomic.Int64 // bytes a second on the network, as last seen
+	up               *Limiter     // of the files' own bytes; nil: none
+	down             *Limiter
 }
 
 // NewClient makes a client for server; token may be empty until SignIn.
@@ -127,7 +135,7 @@ func NewClient(server, token string, opt TLSOptions, onToken func(string)) *Clie
 	tr.MaxIdleConnsPerHost = MostParallel // files side by side keep their connections
 	return &Client{Server: strings.TrimRight(server, "/"), token: token, onToken: onToken,
 		hc:    &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		tries: 6, stall: time.Minute, chunk: 1 << 20,
+		tries: 6, stall: time.Minute, chunk: 8 << 20, put: 1 << 20,
 		sleep: func(ctx context.Context, d time.Duration) error {
 			select {
 			case <-ctx.Done():
@@ -155,6 +163,9 @@ func (c *Client) setToken(t string) {
 	}
 }
 
+// sending is how long the bytes of a request may stand still, and how long the server then has to answer.
+const sending = 5 * time.Minute
+
 // stallReader breaks a request off when its body stops moving.
 type stallReader struct {
 	r     io.Reader
@@ -170,7 +181,7 @@ func (s stallReader) Read(p []byte) (int, error) {
 // send makes one request.  The caller closes the body, which also ends the stall watch.
 func (c *Client) send(ctx context.Context, method, path string, body []byte, hdr map[string]string) (*http.Response, io.ReadCloser, error) {
 	ctx, cancel := context.WithCancel(ctx)
-	timer := time.AfterFunc(5*time.Minute, cancel)
+	timer := time.AfterFunc(sending, cancel)
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -186,8 +197,15 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte, hdr
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
-	if c.up != nil && body != nil && strings.HasPrefix(path, "/api/sync/upload/chunk") {
-		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(c.up.through(ctx, bytes.NewReader(body))), nil }
+	if len(body) > 0 {
+		// a large piece on a slow line takes long: what ends it is standing still, not the time it takes
+		req.GetBody = func() (io.ReadCloser, error) {
+			var r io.Reader = bytes.NewReader(body)
+			if strings.HasPrefix(path, "/api/sync/upload/") {
+				r = c.up.through(ctx, r)
+			}
+			return io.NopCloser(stallReader{r, timer, sending}), nil
+		}
 		req.Body, _ = req.GetBody() // the length is already set, from the reader it replaces
 	}
 	res, err := c.hc.Do(req)
@@ -361,8 +379,14 @@ func (c *Client) Folders(ctx context.Context) ([]Folder, bool, error) {
 	var d struct {
 		Folders  []Folder `json:"folders"`
 		ReadOnly bool     `json:"read_only"`
+		Put      bool     `json:"put"`
+		Gzip     bool     `json:"gzip"`
 	}
 	err := c.call(ctx, "GET", "/api/sync/folders", nil, &d)
+	if err == nil {
+		c.canPut.Store(d.Put)
+		c.canZip.Store(d.Gzip)
+	}
 	return d.Folders, d.ReadOnly, err
 }
 
@@ -392,7 +416,7 @@ func (c *Client) changes(ctx context.Context, folder, under, cursor string) (p c
 
 // download fetches a file at revision rev into part, going on from what part already holds.
 func (c *Client) download(ctx context.Context, folder, name, rev, part string) error {
-	path := "/api/sync/file?" + url.Values{"folder": {folder}, "path": {name}}.Encode()
+	q := url.Values{"folder": {folder}, "path": {name}}
 	get := func() (time.Duration, error) {
 		f, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY, 0o600) // no O_APPEND: Windows cannot shorten such a file
 		if err != nil {
@@ -407,6 +431,13 @@ func (c *Client) download(ctx context.Context, folder, name, rev, part string) e
 		if have > 0 {
 			hdr["Range"] = "bytes=" + strconv.FormatInt(have, 10) + "-"
 		}
+		path := "/api/sync/file?" + q.Encode()
+		if c.compresses(&c.downRate) {
+			// asked for both ways: a server that does not know the parameter sends the file as it is
+			path += "&gzip=1"
+			hdr["Accept-Encoding"] = "gzip"
+		}
+		start := time.Now()
 		res, rd, err := c.send(ctx, "GET", path, nil, hdr)
 		if err != nil {
 			return 0, err
@@ -426,9 +457,18 @@ func (c *Client) download(ctx context.Context, folder, name, rev, part string) e
 		default:
 			return retryAfter(res), readError(res, rd)
 		}
-		if _, err := io.Copy(f, c.down.through(ctx, rd)); err != nil {
+		sent := &tally{r: c.down.through(ctx, rd)} // the limit is on what crosses the network
+		var body io.Reader = sent
+		if res.Header.Get("Content-Encoding") == "gzip" {
+			if body, err = gzip.NewReader(body); err != nil {
+				return 0, err
+			}
+		}
+		n, err := io.Copy(f, body)
+		if err != nil {
 			return 0, err
 		}
+		timed(&c.downRate, n, sent.n, start)
 		return 0, f.Sync()
 	}
 	// tries are counted from the last time something arrived: a poor line gets a big file across in many pieces
@@ -467,6 +507,63 @@ func (c *Client) download(ctx context.Context, folder, name, rev, part string) e
 // errMoved: the file changed on one side while it was being moved; the next pass sees to it.
 var errMoved = errors.New("it changed while it was on its way")
 
+// putFile sends a whole small file in one request.  buf is as long as the file is to be.
+func (c *Client) putFile(ctx context.Context, folder, name string, f *os.File, buf []byte, base, rev string) error {
+	if n, err := f.ReadAt(buf, 0); n < len(buf) {
+		if err == nil || err == io.EOF {
+			return errMoved // it got shorter
+		}
+		return local(err)
+	}
+	q := url.Values{"folder": {folder}, "path": {name}, "base": {base}, "rev": {rev}}
+	route, body := "put", buf
+	if z := c.pack(buf); z != nil {
+		route, body = "zput", z
+		q.Set("size", strconv.Itoa(len(buf)))
+	}
+	res, rd, err := c.send(ctx, "POST", "/api/sync/upload/"+route+"?"+q.Encode(), body, map[string]string{"Content-Type": "application/octet-stream"})
+	if err != nil {
+		return err
+	}
+	defer rd.Close()
+	if route == "zput" && noRoute(res) {
+		c.canZip.Store(false)
+		return c.putFile(ctx, folder, name, f, buf, base, rev)
+	}
+	if res.StatusCode != http.StatusOK {
+		return readError(res, rd)
+	}
+	var env struct{ Data struct{ Rev string } }
+	if err := json.NewDecoder(rd).Decode(&env); err != nil {
+		return err
+	}
+	if env.Data.Rev != rev {
+		return errors.New("the server did not say the file arrived")
+	}
+	return nil
+}
+
+// SetCompress turns compression off or on again; a client starts with it on.
+func (c *Client) SetCompress(on bool) {
+	if c.plain == nil {
+		c.plain = new(atomic.Bool)
+	}
+	c.plain.Store(!on)
+}
+
+// pack is b compressed, or nil when it is to go as it is.
+func (c *Client) pack(b []byte) []byte {
+	if !c.canZip.Load() || !c.compresses(&c.upRate) {
+		return nil
+	}
+	return packed(b)
+}
+
+// noRoute: the node that answered does not know the request; it has not been updated.
+func noRoute(res *http.Response) bool {
+	return res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusMethodNotAllowed
+}
+
 // upload sends the file at src (at revision rev) over base.
 func (c *Client) upload(ctx context.Context, folder, name, src string, size int64, base, rev string) error {
 	f, err := os.Open(src)
@@ -474,19 +571,44 @@ func (c *Client) upload(ctx context.Context, folder, name, src string, size int6
 		return local(err)
 	}
 	defer f.Close()
-	buf := make([]byte, c.chunk)
-	lost := 0
+	buf := make([]byte, min(int64(c.chunk), max(size, 1)))
+	lost, furthest := 0, int64(0)
+	whole := size <= int64(c.put)
 	for {
+		if whole && c.canPut.Load() {
+			err = c.putFile(ctx, folder, name, f, buf[:size], base, rev)
+			var e *apiError
+			switch {
+			case err == nil:
+				return nil
+			case errors.As(err, &e) && e.Code == http.StatusUnprocessableEntity:
+				return errMoved // the file changed while it was read
+			case errors.As(err, &e) && (e.Code == http.StatusNotFound || e.Code == http.StatusMethodNotAllowed):
+				c.canPut.Store(false) // another node, not yet updated: send it in pieces
+				continue
+			}
+			if lost++; !passing(err) || lost >= c.tries || ctx.Err() != nil {
+				return err
+			}
+			if err := c.sleep(ctx, time.Duration(lost)*time.Second); err != nil {
+				return err
+			}
+			whole = false // on a line that breaks off, go on from what arrived
+			continue
+		}
 		var b struct {
 			ID     string `json:"id"`
 			Offset int64  `json:"offset"`
 			Done   bool   `json:"done"`
 		}
-		err := c.call(ctx, "POST", "/api/sync/upload/begin", map[string]any{"folder": folder, "path": name, "size": size, "base": base, "rev": rev}, &b)
+		err = c.call(ctx, "POST", "/api/sync/upload/begin", map[string]any{"folder": folder, "path": name, "size": size, "base": base, "rev": rev}, &b)
 		if err != nil || b.Done {
 			return err
 		}
 		off := b.Offset
+		if off > furthest { // a try that broke off still got somewhere
+			furthest, lost = off, 0
+		}
 		for off < size && err == nil {
 			n, rerr := f.ReadAt(buf[:min(int64(len(buf)), size-off)], off)
 			if n == 0 {
@@ -497,9 +619,17 @@ func (c *Client) upload(ctx context.Context, folder, name, src string, size int6
 			}
 			var res *http.Response
 			var rd io.ReadCloser
-			res, rd, err = c.send(ctx, "POST", "/api/sync/upload/chunk?id="+b.ID+"&offset="+strconv.FormatInt(off, 10), buf[:n], map[string]string{"Content-Type": "application/octet-stream"})
+			start := time.Now()
+			route, body := "chunk", buf[:n]
+			if z := c.pack(body); z != nil {
+				route, body = "zchunk", z
+			}
+			res, rd, err = c.send(ctx, "POST", "/api/sync/upload/"+route+"?id="+b.ID+"&offset="+strconv.FormatInt(off, 10), body, map[string]string{"Content-Type": "application/octet-stream"})
 			if err != nil {
 				break
+			}
+			if route == "zchunk" && noRoute(res) {
+				c.canZip.Store(false) // (or it does not know the upload: then beginning again, below, sets it right)
 			}
 			var env struct{ Data struct{ Offset int64 } }
 			if res.StatusCode != http.StatusOK {
@@ -508,6 +638,7 @@ func (c *Client) upload(ctx context.Context, folder, name, src string, size int6
 				if env.Data.Offset <= off {
 					err = errors.New("the upload does not advance")
 				}
+				timed(&c.upRate, env.Data.Offset-off, int64(len(body)), start)
 				off = env.Data.Offset
 				lost = 0
 			}
@@ -524,7 +655,7 @@ func (c *Client) upload(ctx context.Context, folder, name, src string, size int6
 			return errMoved // the file changed while it was read
 		}
 		// an upload this node does not know, or one that is at another place, is begun again
-		again := passing(err) || errors.As(err, &e) && (e.Code == http.StatusNotFound || e.Code == http.StatusConflict && e.Offset != nil)
+		again := passing(err) || errors.As(err, &e) && (e.Code == http.StatusNotFound || e.Code == http.StatusMethodNotAllowed || e.Code == http.StatusConflict && e.Offset != nil)
 		if lost++; !again || lost >= c.tries || ctx.Err() != nil {
 			return err
 		}

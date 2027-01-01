@@ -206,6 +206,9 @@ func (w *WebServer) syncRoutes(mux *http.ServeMux, on func(http.Handler) http.Ha
 		w.handleFilesUploadChunk(rw, r, who.sess)
 	})
 	handle("POST /api/sync/upload/finish", true, w.handleSyncUploadFinish)
+	handle("POST /api/sync/upload/put", true, w.handleSyncUploadPut)
+	handle("POST /api/sync/upload/zput", true, w.handleSyncUploadZPut)
+	handle("POST /api/sync/upload/zchunk", true, w.handleSyncUploadZChunk)
 	handle("POST /api/sync/mkdir", true, w.handleSyncMkdir)
 	handle("POST /api/sync/delete", true, w.handleSyncDelete)
 	handle("POST /api/sync/rename", true, w.handleSyncRename)
@@ -319,7 +322,8 @@ func (w *WebServer) handleSyncFolders(rw http.ResponseWriter, r *http.Request, w
 		}
 		list = append(list, map[string]any{"id": st.ID, "ignore": f.Cfg.Ignore, "max_file_mb": f.Cfg.MaxFileMB})
 	}
-	syncOK(rw, map[string]any{"folders": list, "user": who.claims.User, "read_only": who.ro})
+	// put: this server takes a small file in one request; gzip: and files compressed
+	syncOK(rw, map[string]any{"folders": list, "user": who.claims.User, "read_only": who.ro, "put": true, "gzip": true})
 }
 
 // handleSyncDirs names the folders inside a folder, without its files.
@@ -413,6 +417,9 @@ func (w *WebServer) handleSyncFile(rw http.ResponseWriter, r *http.Request, who 
 		return
 	}
 	defer fh.Close()
+	if q.Get("gzip") == "1" && syncSendZipped(rw, r, fh, st.Size(), `"`+rev+`"`) {
+		return
+	}
 	rw = files.FdDownloadTo(rw, r)
 	rw.Header().Set("Content-Type", "application/octet-stream")
 	rw.Header().Set("ETag", `"`+rev+`"`)
@@ -422,42 +429,105 @@ func (w *WebServer) handleSyncFile(rw http.ResponseWriter, r *http.Request, who 
 // handleSyncUploadBegin starts an upload, or takes one up again: the same folder, path, size, base and rev give the
 // same upload and how much of it is here.  rev is the revision of what is being sent.
 func (w *WebServer) handleSyncUploadBegin(rw http.ResponseWriter, r *http.Request, who syncWho) {
-	var in struct {
-		Folder, Path, Base, Rev string
-		Size                    int64
-	}
+	var in syncUpload
 	if !syncIn(rw, r, &in) {
 		return
 	}
+	u, _, off := w.syncStartUpload(rw, who, in)
+	if u == nil {
+		return
+	}
+	syncOK(rw, map[string]any{"id": u.Id, "offset": off})
+}
+
+// syncUploadPutMax is the most a file sent in one request may hold.
+const syncUploadPutMax = 8 << 20
+
+// handleSyncUploadPut takes a small file whole: begin, the bytes and finish in one round trip.  What arrives of a
+// request that breaks off is kept, as for an upload in pieces.
+func (w *WebServer) handleSyncUploadPut(rw http.ResponseWriter, r *http.Request, who syncWho) {
+	w.syncPut(rw, r, who, r.ContentLength, func() (io.Reader, bool) { return files.FdUploadFrom(r), true })
+}
+
+// handleSyncUploadZPut is handleSyncUploadPut with a compressed body; size is the file's.
+func (w *WebServer) handleSyncUploadZPut(rw http.ResponseWriter, r *http.Request, who syncWho) {
+	size, err := strconv.ParseInt(r.URL.Query().Get("size"), 10, 64)
+	if err != nil {
+		size = -1
+	}
+	w.syncPut(rw, r, who, size, func() (io.Reader, bool) { return syncUnzip(rw, r) })
+}
+
+func (w *WebServer) syncPut(rw http.ResponseWriter, r *http.Request, who syncWho, size int64, open func() (io.Reader, bool)) {
+	q := r.URL.Query()
+	in := syncUpload{Folder: q.Get("folder"), Path: q.Get("path"), Base: q.Get("base"), Rev: q.Get("rev"), Size: size}
+	if in.Size > syncUploadPutMax {
+		core.JsonError(rw, http.StatusRequestEntityTooLarge, "send it in pieces")
+		return
+	}
+	u, f, off := w.syncStartUpload(rw, who, in)
+	if u == nil {
+		return
+	}
+	body, ok := open()
+	if !ok {
+		return
+	}
+	// what an earlier try left here is not written twice
+	_, err := io.CopyN(io.Discard, body, off)
+	if err == nil {
+		_, err = f.F.ResumeAppend(u.Id, off, io.LimitReader(body, in.Size-off))
+	}
+	if errors.Is(err, filesync.ErrOffset) {
+		core.JsonError(rw, http.StatusServiceUnavailable, "it is being sent already; try again")
+		return
+	}
+	if err != nil {
+		if r.Context().Err() == nil {
+			files.FdFail(rw, err)
+		}
+		return
+	}
+	w.syncFinishUpload(rw, who, u, f)
+}
+
+type syncUpload struct {
+	Folder, Path, Base, Rev string
+	Size                    int64
+}
+
+// syncStartUpload checks that in may be uploaded and finds or makes its record, with how much of it is here.  nil:
+// the request has been answered, with an error or because the file is here already.
+func (w *WebServer) syncStartUpload(rw http.ResponseWriter, who syncWho, in syncUpload) (*files.FdUpload, *files.FdFolder, int64) {
 	if in.Size < 0 || in.Path == "" || len(in.Rev) != 64 {
 		core.JsonError(rw, http.StatusBadRequest, "bad request")
-		return
+		return nil, nil, 0
 	}
 	f := w.fdFolderOf(rw, in.Folder)
 	if f == nil {
-		return
+		return nil, nil, 0
 	}
 	files.FdNoDeadlines(rw)
 	cur, _, _, _, err := f.F.Current(in.Path)
 	if err != nil {
 		files.FdFail(rw, err)
-		return
+		return nil, nil, 0
 	}
 	if cur == in.Rev { // it is here already
 		syncOK(rw, map[string]any{"done": true, "rev": cur})
-		return
+		return nil, nil, 0
 	}
 	if cur != in.Base {
 		syncFail(rw, cur, filesync.ErrStale)
-		return
+		return nil, nil, 0
 	}
 	if err := f.F.CheckRoom(in.Size); err != nil {
 		files.FdFail(rw, err)
-		return
+		return nil, nil, 0
 	}
 	if max := int64(f.Cfg.MaxFileMB) << 20; max > 0 && in.Size > max {
 		files.FdFail(rw, filesync.ErrTooBig)
-		return
+		return nil, nil, 0
 	}
 	k, _ := json.Marshal([]any{"sync", who.claims.Device, in.Folder, in.Path, in.Size, in.Base, in.Rev})
 	key := string(k)
@@ -472,17 +542,16 @@ func (w *WebServer) handleSyncUploadBegin(rw http.ResponseWriter, r *http.Reques
 		files.FdUpKey[key] = u.Id
 	}
 	u.Last = time.Now()
-	id := u.Id
 	files.FdUpMu.Unlock()
-	off, err := f.F.ResumeSize(id)
+	off, err := f.F.ResumeSize(u.Id)
 	if err == nil && in.Size == 0 {
-		_, err = f.F.ResumeAppend(id, off, strings.NewReader("")) // no piece will come to make the file
+		_, err = f.F.ResumeAppend(u.Id, off, strings.NewReader("")) // no piece will come to make the file
 	}
 	if err != nil {
 		files.FdFail(rw, err)
-		return
+		return nil, nil, 0
 	}
-	syncOK(rw, map[string]any{"id": id, "offset": off})
+	return u, f, off
 }
 
 func (w *WebServer) handleSyncUploadFinish(rw http.ResponseWriter, r *http.Request, who syncWho) {
@@ -494,6 +563,11 @@ func (w *WebServer) handleSyncUploadFinish(rw http.ResponseWriter, r *http.Reque
 	if u == nil {
 		return
 	}
+	w.syncFinishUpload(rw, who, u, f)
+}
+
+// syncFinishUpload puts a complete upload in place.
+func (w *WebServer) syncFinishUpload(rw http.ResponseWriter, who syncWho, u *files.FdUpload, f *files.FdFolder) {
 	files.FdUpMu.Lock()
 	done, rev, sync := u.Done, u.Rev, u.Want != ""
 	files.FdUpMu.Unlock()

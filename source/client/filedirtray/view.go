@@ -915,7 +915,7 @@ func (v *view) settingsTab(u *window.UI, y, w int) int {
 	}
 	up, upOK := parseMbps(v.rates[0])
 	down, downOK := parseMbps(v.rates[1])
-	h := 220
+	h := 252
 	if !upOK || !downOK {
 		h += 22
 	}
@@ -950,9 +950,13 @@ func (v *view) settingsTab(u *window.UI, y, w int) int {
 		u.Text(x+230, ry+8, "Mbps", 14, false, u.T.Dim)
 	}
 	follow := a.cfg.Follows()
-	if u.Check("links", x, y+h-40, "Follow symbolic links", follow) {
+	if u.Check("links", x, y+h-72, "Follow symbolic links", follow) {
 		v.fail(a.cfg.Update(func() { a.cfg.FollowLinks = !follow }))
 		a.poke()
+	}
+	zip := a.cfg.Compresses()
+	if u.Check("compress", x, y+h-40, "Compress transfers", zip) {
+		v.fail(a.cfg.SetCompress(!zip))
 	}
 	if !upOK || !downOK {
 		u.Text(x, y+178, "Whole numbers only.", 13, false, u.T.Bad)

@@ -1,5 +1,56 @@
 # Changelog
 
+## [v167] - 2026-12-31 — Compressed sync transfers
+
+### Added
+- Sync clients send and fetch files compressed (gzip, fastest level), on by default. "Compress transfers" under
+  Settings turns it off. What would hardly shrink goes as it is, and so do files on links quicker than about
+  160 Mbps. Needs the server updated too; older clients and servers work with newer ones as before.
+
+### Changed
+- The client's speed limits, and the server's, count what crosses the network: compressible files get through a
+  limit sooner.
+
+### Verified
+- TestSyncClientCompression (both directions, broken transfers, switched off, a node not yet updated) and
+  TestSyncClientLimitCompressed; the released v166 client against this server, and this client against the v166 one.
+- Simulated links with 100 ms round trip, 40 MB, without and with compression: text at 100 Mbps, upload 4.9 s to
+  2.3 s, download 3.9 s to 1.2 s; at 20 Mbps, 18.3 s to 5.1 s and 17.3 s to 4.0 s. Data that does not shrink, and
+  200 small files, took as long as before.
+- gofmt, vet, race tests (without filesync/blake3 on arm64), CGO-free tests, the cross-builds, the legacy builds.
+
+### Not verified
+- A real slow link; the cost on a slow processor; the "Compress transfers" switch on a screen.
+- The Windows builds have not been run.
+
+## [v166] - 2026-12-31 — Faster sync over slow, distant links
+
+### Changed
+- Servers take uploads with a larger HTTP/2 window (4 MiB a request, 8 MiB a connection), so one large upload is no
+  longer held to about 1 MiB per round trip. Needs the server updated.
+- Sync clients send a file of up to 1 MiB in one request (POST /api/sync/upload/put) instead of three. Needs the
+  server updated; against an older one they send it as before. After a broken connection the rest goes in pieces.
+- Sync clients send larger files in 8 MiB pieces, and give up on a request when nothing moves, not after a fixed time.
+- Sync clients make and delete folders and files on the server several at once ("Files at once"), parents before
+  their contents when making, contents first when deleting.
+
+### Fixed
+- Server: a scan running while a file or folder was renamed could record the old name as gone before the rename was
+  recorded, leaving the file listed under neither name until the next scan.
+
+### Verified
+- TestScanDuringRenames, which failed now and then on v165 code, passes 300 times in a row; the filesync race tests
+  and soak seeds 1 to 12.
+- TestSyncClientRoundTrips (one request per small file, broken uploads, an older server, many folders) and the new
+  put cases in TestSyncAPI; the existing sync tests, including the broken network.
+- A simulated 100 Mbps, 100 ms link, 4 files at once, before and after: upload 40 MB 11.7 s to 6.8 s; upload 200
+  small files 17.6 s to 6.0 s; delete 221 files and folders 22.6 s to 5.9 s; downloads unchanged.
+- gofmt, vet, race tests (without filesync/blake3 on arm64), CGO-free tests, the cross-builds, the legacy builds.
+
+### Not verified
+- A real slow or distant link, and a two-node cluster where one node is older.
+- The Windows builds have not been run.
+
 ## [v165] - 2026-12-31 — Sync clients: Windows junctions
 
 ### Fixed

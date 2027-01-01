@@ -481,22 +481,28 @@ func (f *Folder) Rename(from, to string) error {
 	if err := os.MkdirAll(filepath.Dir(b), 0o755); err != nil {
 		return err
 	}
+	// read before the move: a scan running alongside may find the old names gone and record that first
+	var moving []FileInfo
+	for _, l := range f.ix.snapshot() {
+		if !l.Deleted && (l.Name == from || strings.HasPrefix(l.Name, from+"/")) {
+			moving = append(moving, l)
+		}
+	}
 	if err := os.Rename(a, b); err != nil {
 		return err
 	}
-	return f.recordMoved(from, to)
+	return f.recordMoved(moving, from, to)
 }
 
 // recordMoved records a rename in the index at once: the old names are deleted and the new ones take over the old entries' content (a rename
 // keeps size and time, so nothing has to be read).  Left to the scan, a big file or folder would vanish from the list while the scan
 // hashed it all again, and be back minutes later.  An entry that does not match the disk is left to the scan.
-func (f *Folder) recordMoved(from, to string) error {
+func (f *Folder) recordMoved(moving []FileInfo, from, to string) error {
 	var out []FileInfo
-	for _, l := range f.ix.snapshot() {
-		if l.Deleted || !(l.Name == from || strings.HasPrefix(l.Name, from+"/")) {
-			continue
+	for _, l := range moving {
+		if cur, ok := f.ix.get(l.Name); !ok || !cur.Deleted {
+			out = append(out, FileInfo{Name: l.Name, Kind: l.Kind, Deleted: true, ModNs: f.now().UnixNano(), Version: l.Version.Bump(f.cfg.Node), By: f.cfg.Node})
 		}
-		out = append(out, FileInfo{Name: l.Name, Kind: l.Kind, Deleted: true, ModNs: f.now().UnixNano(), Version: l.Version.Bump(f.cfg.Node), By: f.cfg.Node})
 		nn := to + strings.TrimPrefix(l.Name, from)
 		p, err := f.resolve(nn)
 		if err != nil {
