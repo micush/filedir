@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"filedir/client/engine"
 )
@@ -87,6 +88,19 @@ func TestBrowseAndChoose(t *testing.T) {
 		}
 	}
 	f := &addForm{browsing: true}
+	// a click selects, a second one soon after goes in, a late one does not
+	now := time.Now()
+	f.browse(home)
+	if f.click("sync", now) || f.click("sync", now.Add(time.Second)) || f.sel != "sync" || f.at != home {
+		t.Errorf("selected: %+v", f)
+	}
+	if !f.click("sync", now.Add(1200*time.Millisecond)) || f.at != filepath.Join(home, "sync") || f.sel != "" {
+		t.Errorf("opened: %+v", f)
+	}
+	// ".." opens like any folder, and leads up
+	if f.click("..", now) || !f.click("..", now.Add(time.Millisecond)) || f.at != home {
+		t.Errorf("up: %+v", f)
+	}
 	f.choose(filepath.Join(home, "sync"))
 	if f.browsing || !f.typed || f.path != filepath.Join(home, "sync") {
 		t.Errorf("chosen: %+v", f)

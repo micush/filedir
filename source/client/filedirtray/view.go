@@ -62,6 +62,8 @@ type addForm struct {
 	problem string
 
 	browsing bool
+	sel      string    // the folder clicked once in the browser
+	selAt    time.Time // and when: a second click soon after opens it
 	at       string
 	list     []string
 	newName  string
@@ -116,6 +118,9 @@ func (v *view) frame(u *window.UI) {
 		v.shown, v.confirm, v.problem = v.tab, "", ""
 		u.Focus("")
 		u.ScrollTop("page")
+		if v.add != nil {
+			v.add.browsing = false
+		}
 	}
 	y, end := u.Scroll("page", window.Rect{X: 0, Y: 103, W: u.W, H: u.H - 103})
 	y += 16
@@ -420,6 +425,17 @@ func mbps(n int) string {
 	return itoa(n)
 }
 
+// click takes a click on a folder of the browser and says whether it went into it: the first selects, a second
+// soon after opens.
+func (f *addForm) click(name string, now time.Time) (opened bool) {
+	if f.sel == name && now.Sub(f.selAt) < 500*time.Millisecond {
+		f.browse(filepath.Join(f.at, name))
+		return true
+	}
+	f.sel, f.selAt = name, now
+	return false
+}
+
 // choose puts dir in the form's field and leaves the browser.
 func (f *addForm) choose(dir string) {
 	f.path, f.typed, f.browsing, f.problem = dir, true, false, ""
@@ -455,7 +471,7 @@ func folders(dir string) []string {
 }
 
 func (f *addForm) browse(dir string) {
-	f.browsing, f.at, f.list, f.newName = true, dir, folders(dir), ""
+	f.browsing, f.at, f.list, f.newName, f.sel = true, dir, folders(dir), "", ""
 }
 
 // options draws a list to pick from that scrolls on its own when it is long.
@@ -528,6 +544,7 @@ func (v *view) addCard(u *window.UI, y, w int) int {
 		if u.Button("browse", window.Rect{X: x + iw - bw, Y: y, W: bw, H: 34}, "Browse", window.Normal, true) {
 			home, _ := os.UserHomeDir()
 			f.browse(browseStart(dir, home))
+			u.ScrollTop("browse")
 		}
 		y += 44
 		if why = a.unfit(dir); why != "" {
@@ -598,12 +615,20 @@ func (v *view) cardHeight(u *window.UI, f *addForm, iw int) int {
 func (v *view) browseCard(u *window.UI, y, w int) int {
 	f := v.add
 	x, iw := 40, w-40
-	rows := len(f.list)
+	// as in any file dialog, ".." at the top leads up
+	list := f.list
+	if f.at != "/" {
+		list = append([]string{".."}, f.list...)
+	}
+	rows := len(list)
 	// what pressing the button would do, said before it is pressed
 	home, _ := os.UserHomeDir()
 	use, why := f.at, ""
 	label := "Use “" + u.Fit(filepath.Base(f.at), iw/3, 14, true, false) + "”"
-	if within(real(home), real(f.at)) { // the home folder itself cannot be synced: a folder in it
+	if f.sel != "" && f.sel != ".." {
+		use = filepath.Join(f.at, f.sel)
+		label = "Use “" + u.Fit(f.sel, iw/3, 14, true, false) + "”"
+	} else if within(real(home), real(f.at)) { // the home folder itself cannot be synced: a folder in it
 		sub := ""
 		if f.sub > 0 {
 			sub = f.subs[f.sub-1]
@@ -614,7 +639,7 @@ func (v *view) browseCard(u *window.UI, y, w int) int {
 	}
 	why = v.a.unfit(use)
 	note := ""
-	if rows == 0 {
+	if len(f.list) == 0 {
 		switch n := countFiles(f.at); n {
 		case 0:
 			note = "This folder is empty."
@@ -624,36 +649,50 @@ func (v *view) browseCard(u *window.UI, y, w int) int {
 			note = itoa(n) + " files here, and no folders."
 		}
 	}
-	height := 16 + 36 + 26 + max(rows, 1)*32 + 14 + 44 + 34 + 16
-	if why != "" {
-		height += 40
+	noteH := 0
+	if note != "" {
+		noteH = 32
 	}
+	// the list scrolls by itself, so that the buttons under it stay in sight
+	rest := 16 + 36 + 26 + 14 + 44 + 34 + 16
+	if why != "" {
+		rest += 40
+	}
+	listH := min(max(rows, 1)*32+noteH, max(3*32, u.H-103-32-rest))
+	height := rest + listH
 	u.Card(window.Rect{X: 20, Y: y, W: w, H: height})
 	y += 16
 	u.Text(x, y, "Choose a folder on this computer", 17, true, u.T.Text)
+	if hint := "Double-click opens a folder"; rows > 0 && u.Width("Choose a folder on this computer", 17, true)+u.Width(hint, 13, false)+16 < iw {
+		u.Text(x+iw-u.Width(hint, 13, false), y+4, hint, 13, false, u.T.Dim)
+	}
 	y += 36
 	u.Text(x, y, u.Fit(f.at, iw, 13, false, true), 13, false, u.T.Dim)
 	y += 26
-	upw := u.ButtonWidth("Up")
-	if rows == 0 {
-		u.Text(x, y+6, note, 13, false, u.T.Dim)
-		y += 32
-	}
-	// a click on a folder chooses it; Open goes inside, for a folder further down
-	open := u.ButtonWidth("Open")
-	for i, n := range f.list {
-		if u.Entry("dir "+itoa(i), window.Rect{X: x - 8, Y: y, W: iw - open, H: 30}, n) {
-			f.choose(filepath.Join(f.at, n))
-			u.ScrollTop("page")
-			return y
+	// a click selects a folder, a second one soon after goes into it
+	top, end := u.Scroll("browse", window.Rect{X: x - 8, Y: y, W: iw + 16, H: listH})
+	for i, n := range list {
+		ry := top + i*32
+		if ry < y-32 || ry > y+listH { // out of sight, and so not to be had with Tab either
+			continue
 		}
-		if u.Button("open "+itoa(i), window.Rect{X: x + iw - open, Y: y, W: open, H: 30}, "Open", window.Normal, true) {
-			f.browse(filepath.Join(f.at, n))
-			u.ScrollTop("page")
-			return y
+		row := window.Rect{X: x - 8, Y: ry, W: iw + 6, H: 30}
+		if n == f.sel {
+			u.Round(row, 6, u.T.Hover)
+			u.Border(row, 6, u.T.Accent)
 		}
-		y += 32
+		if u.Entry("dir "+itoa(i), row, n) {
+			if f.click(n, time.Now()) {
+				u.ScrollTop("browse")
+			}
+			break
+		}
 	}
+	if note != "" {
+		u.Text(x, top+rows*32+6, note, 13, false, u.T.Dim)
+	}
+	end(top + rows*32 + noteH)
+	y += listH
 	y += 14
 	nw := u.ButtonWidth("Make folder")
 	_, entered := u.Field("new", window.Rect{X: x, Y: y, W: iw - nw - 8, H: 34}, &f.newName, "Name of a new folder", false)
@@ -672,16 +711,12 @@ func (v *view) browseCard(u *window.UI, y, w int) int {
 	if why != "" {
 		y += u.Paragraph(x, y, iw, why, 13, u.T.Warn) + 8
 	}
-	cw, kw := u.ButtonWidth(label), u.ButtonWidth("Back")
-	if u.Button("use", window.Rect{X: x, Y: y, W: cw, H: 34}, label, window.Primary, why == "") {
+	if u.Button("use", window.Rect{X: x, Y: y, W: u.ButtonWidth(label), H: 34}, label, window.Primary, why == "") {
 		f.choose(use)
 		u.ScrollTop("page")
 	}
-	if u.Button("up", window.Rect{X: x + cw + 8, Y: y, W: upw, H: 34}, "Up", window.Normal, f.at != "/") {
-		f.browse(filepath.Dir(f.at))
-		u.ScrollTop("page")
-	}
-	if u.Button("back", window.Rect{X: x + cw + upw + 16, Y: y, W: kw, H: 34}, "Back", window.Normal, true) {
+	// Escape leaves without choosing, as leaving the tab does
+	if u.Escape() {
 		f.browsing, f.problem = false, ""
 		u.ScrollTop("page")
 	}

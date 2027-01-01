@@ -1,5 +1,33 @@
 # Changelog
 
+## [v160] - 2026-12-31 — Folder browser: ".." instead of Up and Back
+
+### Changed
+- The Up and Back buttons are gone. ".." at the top of the list leads up (double-click, like any folder).
+- Escape, or going to another tab, leaves the browser without choosing.
+
+### Verified
+- TestBrowseAndChoose (also ".."); in Xvfb: the ".." row, a real double-click on it, Escape.
+- gofmt, vet, race tests (without filesync/blake3 on arm64), CGO-free tests, the cross-builds.
+
+### Not verified
+- A real KDE or GNOME desktop. Leaving by changing tab was not clicked through.
+
+## [v159] - 2027-01-01 — Folder browser: no button on every row
+
+### Changed
+- The "Open" button on each folder is gone. A click selects a folder, a double-click goes into it, and the button
+  below says which folder it will use.
+- The list of folders scrolls by itself, so the buttons under it stay in sight.
+
+### Verified
+- TestBrowseAndChoose (select, late second click, double-click); the browser screen in Xvfb with real clicks and
+  double-clicks.
+- gofmt, vet, race tests (without filesync/blake3 on arm64), CGO-free tests, the cross-builds.
+
+### Not verified
+- A real KDE or GNOME desktop.
+
 ## [v158] - 2026-12-31 — Several files at once, and speed limits
 
 ### Added

@@ -420,6 +420,16 @@ func (u *UI) Scroll(id string, r Rect) (y int, end func(bottom int)) {
 	}
 }
 
+// Escape says whether Escape was pressed, and takes the key.
+func (u *UI) Escape() bool {
+	if u.key == nil || u.key.Name != "Escape" {
+		return false
+	}
+	u.key = nil
+	u.used()
+	return true
+}
+
 // ScrollTop goes back to the start of a scrolling part.
 func (u *UI) ScrollTop(id string) { delete(u.scroll, id) }
 
