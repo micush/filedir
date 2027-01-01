@@ -378,6 +378,71 @@ func TestSyncClientLinks(t *testing.T) {
 	}
 }
 
+// A rename on either side is a rename on the other, with nothing sent or fetched.
+func TestSyncClientRenames(t *testing.T) {
+	e := newSiteEnv(t, true)
+	a := newComputer(t, e.site.URL, "pat", "one", "", engine.TLSOptions{})
+	b := newComputer(t, e.site.URL, "pat", "two", "", engine.TLSOptions{})
+	a.write("old/one.txt", "the first")
+	a.write("old/deep/two.txt", "the second")
+	a.write("old/same1", "alike")
+	a.write("old/same2", "alike")
+	a.write("solo.txt", "alone")
+	a.sync()
+	b.sync()
+	move := func(c *computer, from, to string) {
+		t.Helper()
+		to = filepath.Join(c.s.Pair.Local, to)
+		os.MkdirAll(filepath.Dir(to), 0o755)
+		if err := os.Rename(filepath.Join(c.s.Pair.Local, from), to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(what string, r engine.Result, n int) {
+		t.Helper()
+		if r.Renamed != n || r.Up+r.Down+r.DeletedHere+r.DeletedThere > 0 && r.Up+r.Down > 0 || len(r.Skipped)+len(r.Conflicts) > 0 {
+			t.Errorf("%s: %+v", what, r)
+		}
+	}
+	run := func(c *computer) engine.Result {
+		t.Helper()
+		r, err := c.s.Run(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	move(a, "old", "new")
+	move(a, "solo.txt", "moved/alone.txt")
+	check("sent", run(a), 5)
+	check("received", run(b), 5)
+	for name, want := range map[string]string{"new/one.txt": "the first", "new/deep/two.txt": "the second", "new/same1": "alike",
+		"new/same2": "alike", "moved/alone.txt": "alone"} {
+		if got := b.read(name); got != want {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	for _, gone := range []string{"old", "solo.txt"} {
+		if _, err := os.Stat(filepath.Join(b.s.Pair.Local, gone)); !os.IsNotExist(err) {
+			t.Errorf("%s is still there: %v", gone, err)
+		}
+	}
+	// settled: the next passes have nothing to do
+	for _, c := range []*computer{a, b} {
+		check("again", run(c), 0)
+	}
+	// renamed and changed at once is sent as what it is
+	move(a, "new/one.txt", "new/other.txt")
+	a.write("new/other.txt", "the first, changed")
+	if r := run(a); r.Renamed != 0 || r.Up != 1 || r.DeletedThere != 1 {
+		t.Errorf("changed: %+v", r)
+	}
+	run(b)
+	if got := b.read("new/other.txt"); got != "the first, changed" {
+		t.Errorf("changed: %q", got)
+	}
+}
+
 // The speed limits hold files to their pace, up and down.
 func TestSyncClientLimits(t *testing.T) {
 	e := newSiteEnv(t, true)

@@ -21,6 +21,8 @@ func (f *Folder) scan() (int, error) {
 		return 0, err
 	}
 	seen := map[string]bool{}
+	// A rename or a write may be recorded while the walk is past its place: what was recorded since is not judged by it.
+	since := f.ix.position()
 	var unreadable []string
 	var changed []FileInfo
 	err := filepath.WalkDir(f.root, func(p string, d fs.DirEntry, werr error) error {
@@ -92,7 +94,7 @@ func (f *Folder) scan() (int, error) {
 			continue
 		}
 		live++
-		if seen[l.Name] || f.ignored(l.Name, l.Kind == KDir) || underAny(l.Name, unreadable) {
+		if l.Seq > since || seen[l.Name] || f.ignored(l.Name, l.Kind == KDir) || underAny(l.Name, unreadable) {
 			continue
 		}
 		d := FileInfo{Name: l.Name, Kind: l.Kind, Deleted: true, ModNs: f.now().UnixNano(), Version: l.Version.Bump(f.cfg.Node), By: f.cfg.Node}

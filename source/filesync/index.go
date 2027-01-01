@@ -297,6 +297,13 @@ func (ix *index) snapshot() []FileInfo {
 }
 
 // after returns the entries with a sequence number above s, oldest first, and the highest sequence number in the index.
+// position is the position of the last entry recorded.
+func (ix *index) position() int64 {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	return ix.seq
+}
+
 func (ix *index) after(s int64) ([]FileInfo, int64) {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()

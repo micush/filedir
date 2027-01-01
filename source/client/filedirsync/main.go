@@ -221,8 +221,8 @@ func within(a, b string) bool {
 }
 
 func report(p engine.Pair, r engine.Result) {
-	if r.Up+r.Down+r.DeletedHere+r.DeletedThere > 0 {
-		fmt.Printf("%s: %d sent, %d received, %d deleted here, %d deleted on the server\n", p.Local, r.Up, r.Down, r.DeletedHere, r.DeletedThere)
+	if r.Up+r.Down+r.DeletedHere+r.DeletedThere+r.Renamed > 0 {
+		fmt.Printf("%s: %d sent, %d received, %d deleted here, %d deleted on the server, %d renamed\n", p.Local, r.Up, r.Down, r.DeletedHere, r.DeletedThere, r.Renamed)
 	}
 	for _, n := range r.Conflicts {
 		fmt.Printf("%s: changed on both sides, your version kept as %s\n", p.Local, n)

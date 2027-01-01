@@ -542,7 +542,7 @@ func summary(r engine.Result) string {
 	for _, c := range []struct {
 		n    int
 		what string
-	}{{r.Down, "received"}, {r.Up, "sent"}, {r.DeletedHere, "deleted here"}, {r.DeletedThere, "deleted on the server"}} {
+	}{{r.Down, "received"}, {r.Up, "sent"}, {r.Renamed, "renamed"}, {r.DeletedHere, "deleted here"}, {r.DeletedThere, "deleted on the server"}} {
 		if c.n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", c.n, c.what))
 		}

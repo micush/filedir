@@ -52,6 +52,7 @@ type state struct {
 // Result is what a pass did.
 type Result struct {
 	Up, Down, DeletedHere, DeletedThere int
+	Renamed                             int      // on one side or the other, with nothing sent
 	Conflicts                           []string // the names this computer's versions were kept under
 	Skipped                             []string // what could not be synced, and why
 }
@@ -61,7 +62,7 @@ var ErrNoFolder = errors.New("the folder here is not there; nothing was done")
 
 // Progress is the file a pass is on: number N of the Total it has to send, fetch or remove.
 type Progress struct {
-	Doing    string // "Uploading", "Downloading" or "Removing"
+	Doing    string // "Uploading", "Downloading", "Renaming" or "Removing"
 	Name     string // inside the folder, with forward slashes
 	N, Total int
 	Also     int // other files on their way at the same time
@@ -358,6 +359,8 @@ const (
 	actUpload
 	actDeleteThere
 	actConflict
+	actMoveHere  // renamed on the server: renamed here too
+	actMoveThere // renamed here: renamed on the server too
 )
 
 // decide compares the three.  known says the server has spoken of the name.
@@ -397,6 +400,7 @@ type step struct {
 	act         action
 	here        seen
 	there, base string
+	from        *step // a rename: what was at the old name
 }
 
 // Run makes one pass.
@@ -459,7 +463,9 @@ func (s *Syncer) Run(ctx context.Context) (Result, error) {
 			continue
 		}
 		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-			if there != revNone || here[n].Rev != "" {
+			// a name that is on its way out is no rival: that is how a change of capitals alone arrives
+			act := decide(here[n].Rev, there, base.Rev, known)
+			if act != actDeleteHere && act != actDeleteThere && (there != revNone || here[n].Rev != "") {
 				k := strings.ToLower(n)
 				if other, ok := folded[k]; ok {
 					s.skip(n, "differs only in capitals from "+other)
@@ -468,11 +474,12 @@ func (s *Syncer) Run(ctx context.Context) (Result, error) {
 				folded[k] = n
 			}
 		}
-		st := step{n, decide(here[n].Rev, there, base.Rev, known), here[n], there, base.Rev}
+		st := step{n, decide(here[n].Rev, there, base.Rev, known), here[n], there, base.Rev, nil}
 		if st.act != actNone {
 			steps = append(steps, st)
 		}
 	}
+	steps = s.renames(steps)
 	// deletions last and deepest first, so that a folder is empty when its turn comes; the rest from the top down
 	isDel := func(a action) bool { return a == actDeleteHere || a == actDeleteThere }
 	sort.SliceStable(steps, func(i, j int) bool {
@@ -492,6 +499,61 @@ func (s *Syncer) Run(ctx context.Context) (Result, error) {
 	return s.res, err
 }
 
+// renames finds the files that only changed their name: one that went and one that came with the same content become
+// one step that renames, so that nothing is sent or fetched.  One that was also changed is not recognised.
+func (s *Syncer) renames(steps []step) []step {
+	type key struct {
+		to  action // what the step that goes with it does
+		rev string
+	}
+	gone := map[key][]int{}
+	for i, st := range steps {
+		switch {
+		case st.act == actDeleteHere && st.here.Rev != revDir && st.here.Rev != revNone:
+			gone[key{actDownload, st.here.Rev}] = append(gone[key{actDownload, st.here.Rev}], i)
+		case st.act == actDeleteThere && st.there != revDir && st.there != revNone && !s.ro:
+			gone[key{actUpload, st.there}] = append(gone[key{actUpload, st.there}], i)
+		}
+	}
+	used := map[int]bool{}
+	// files of one name first: a folder that was renamed may hold several that are alike
+	for _, sameName := range []bool{true, false} {
+		for i, st := range steps {
+			var k key
+			switch {
+			case st.act == actDownload && st.here.Rev == revNone && st.there != revDir:
+				k = key{actDownload, st.there}
+			case st.act == actUpload && st.there == revNone && st.here.Rev != revDir:
+				k = key{actUpload, st.here.Rev}
+			default:
+				continue
+			}
+			list := gone[k]
+			for n, j := range list {
+				if sameName && !strings.EqualFold(path.Base(steps[j].name), path.Base(st.name)) {
+					continue
+				}
+				from := steps[j]
+				steps[i].from = &from
+				steps[i].act = actMoveHere
+				if k.to == actUpload {
+					steps[i].act = actMoveThere
+				}
+				used[j] = true
+				gone[k] = slices.Delete(list, n, n+1)
+				break
+			}
+		}
+	}
+	out := steps[:0]
+	for i, st := range steps {
+		if !used[i] {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
 // carryOut takes the steps: first what has to be done in order (folders, conflicts), then the files to send and fetch,
 // Parallel of them at once, and the removals last.  It ends at the first failure that leaves no point in going on.
 func (s *Syncer) carryOut(ctx context.Context, steps []step) error {
@@ -506,7 +568,8 @@ func (s *Syncer) carryOut(ctx context.Context, steps []step) error {
 		switch {
 		case st.act == actDeleteHere || st.act == actDeleteThere:
 			after = append(after, st)
-		case st.act == actDownload && st.there != revDir && st.here.Rev != revDir,
+		case st.act == actMoveHere || st.act == actMoveThere,
+			st.act == actDownload && st.there != revDir && st.here.Rev != revDir,
 			st.act == actUpload && st.here.Rev != revDir:
 			moves = append(moves, st)
 		default:
@@ -807,6 +870,8 @@ func (s *Syncer) doing(st step) string {
 		return "Uploading"
 	case st.act == actDeleteHere && st.here.Rev != revDir, st.act == actDeleteThere && st.there != revDir && !s.ro:
 		return "Removing"
+	case st.act == actMoveHere || st.act == actMoveThere:
+		return "Renaming"
 	}
 	return ""
 }
@@ -834,7 +899,56 @@ func (s *Syncer) do(ctx context.Context, st step) error {
 			s.st.Base[d], s.st.Remote[d] = seen{Rev: revDir}, revDir
 		}
 	}
+	// the old name of a rename is nothing on either side now
+	forget := func(name string) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.st.Base, name)
+		s.st.Remote[name] = revNone
+	}
 	switch st.act {
+	case actMoveHere:
+		old, err := s.disk(st.from.name)
+		if err != nil {
+			return err
+		}
+		// on a disk that takes capitals for the same, the new name finds the old file
+		if !s.untouched(old, st.from.here) || !strings.EqualFold(st.from.name, st.name) && !s.untouched(p, st.here) {
+			return errMoved
+		}
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return local(err)
+		}
+		if err := move(old, p); err != nil {
+			return local(err)
+		}
+		info, err := s.stat(p)
+		if err != nil {
+			return local(err)
+		}
+		s.count(&s.res.Renamed)
+		forget(st.from.name)
+		agree(seen{st.there, info.Size(), info.ModTime().UnixNano()})
+	case actMoveThere:
+		if !s.untouched(p, st.here) {
+			return errMoved
+		}
+		err := s.Client.call(ctx, "POST", "/api/sync/rename",
+			map[string]string{"folder": folder, "from": s.remoteName(st.from.name), "to": remote, "base": st.from.there}, nil)
+		var refused *apiError
+		if errors.As(err, &refused) && !passing(err) && !errors.Is(err, ErrSignIn) {
+			// the server will not rename it: send it under the new name, then take the old one away
+			if err := s.give(ctx, st, p, revNone, agree); err != nil {
+				return err
+			}
+			return s.do(ctx, *st.from)
+		}
+		if err != nil {
+			return err
+		}
+		s.count(&s.res.Renamed)
+		forget(st.from.name)
+		agree(st.here)
 	case actAgree:
 		agree(st.here)
 	case actDownload:

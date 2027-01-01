@@ -1,5 +1,25 @@
 # Changelog
 
+## [v162] - 2026-12-31 — Sync clients: renames are renames
+
+### Added
+- A file or folder renamed or moved on one side is renamed on the other, with nothing sent or fetched again. A file
+  that was also changed is sent as before.
+
+### Fixed
+- A server scan that was running during a rename or a write could record the new name as deleted until the next scan,
+  so other computers briefly lost it. Needs the servers updated.
+
+### Verified
+- TestSyncClientRenames (both directions, files alike in content, a renamed and changed file), run 60 times.
+- TestScanDuringRenames (fails without the fix).
+- gofmt, vet, race tests (without filesync/blake3 on arm64), TestSoakConverges seeds 1-12, CGO-free tests, the
+  cross-builds.
+
+### Not verified
+- Windows: never run. A folder whose name changed only in capitals may not follow there.
+- A real KDE or GNOME desktop; a real two-node cluster.
+
 ## [v161] - 2026-12-31 — FileDirector Sync: Windows client, new name, symbolic links
 
 ### Added
