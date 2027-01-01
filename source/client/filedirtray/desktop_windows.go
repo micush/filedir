@@ -76,7 +76,7 @@ func parent(dir string) (string, bool) {
 func drives() []string {
 	mask, _, _ := pGetLogicalDrive.Call()
 	var out []string
-	for i := range 26 {
+	for i := 0; i < 26; i++ {
 		if mask&(1<<i) != 0 {
 			out = append(out, string(rune('A'+i))+`:\`)
 		}

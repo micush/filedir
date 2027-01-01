@@ -1,5 +1,22 @@
 # Changelog
 
+## [v164] - 2026-12-31 — FileDirector Sync for older Windows
+
+### Added
+- A legacy Windows build for Windows 7, 8, 8.1 and Server 2008 R2 to 2012 R2, 64-bit and 32-bit, made with Go 1.20.
+
+### Changed
+- The Windows client code builds with Go 1.20.
+
+### Verified
+- Legacy builds (amd64, 386) and current builds compile and pass vet; engine tests pass under Go 1.20.
+- The sizes of the structures handed to Windows are checked at build time for 32-bit too.
+- gofmt, vet, race tests (without filesync/blake3 on arm64), CGO-free tests, the cross-builds.
+
+### Not verified
+- No Windows build has been run, on any version of Windows. The macOS app has not been reported running yet.
+- A real KDE or GNOME desktop; a real two-node cluster.
+
 ## [v163] - 2026-12-31 — FileDirector Sync for macOS
 
 ### Added

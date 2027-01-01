@@ -383,6 +383,10 @@ GPL-3.0; see `LICENSE`.
 Build with `CGO_ENABLED=0 GOOS=windows go build -ldflags="-H windowsgui" -o FileDirectorSync.exe ./client/filedirtray`
 in `source/`. Run the program; Settings adds it to the Start menu and starts it at login.
 
+That build needs Windows 10 or Server 2016. For Windows 7, 8 and Server 2008 R2 to 2012 R2, build the same command with
+Go 1.20 in a copy of `source/` whose `go.mod` says `go 1.20` (`GOARCH=amd64`, or `386` for 32-bit). Go 1.20 gets no
+more security fixes.
+
 ## FileDirector Sync for macOS
 
 Unzip, drag the app to Applications, and the first time right-click it and choose Open (it is not signed). It lives in

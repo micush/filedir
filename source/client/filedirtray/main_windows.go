@@ -53,7 +53,7 @@ func claim() (release func(), ok bool) {
 
 // tell sends the running program a message, waiting a moment if it is only just starting.
 func tell(msg uintptr) bool {
-	for range 20 {
+	for n := 0; n < 20; n++ {
 		if h, _, _ := pFindWindow.Call(ref(utf(trayClass)), 0); h != 0 {
 			pAllowForeground.Call(^uintptr(0))
 			pPostMessage.Call(h, msg, 0, 0)
@@ -70,7 +70,7 @@ func stopRunning() (release func(), ok bool) {
 		return release, true
 	}
 	tell(wmQuit)
-	for range 100 {
+	for n := 0; n < 100; n++ {
 		time.Sleep(100 * time.Millisecond)
 		if release, ok = claim(); ok {
 			return release, true
@@ -167,7 +167,7 @@ func run(args []string) error {
 		a.show()
 	} else if !shown {
 		go func() {
-			for range 30 { // the taskbar may still be starting
+			for n := 0; n < 30; n++ { // the taskbar may still be starting
 				time.Sleep(2 * time.Second)
 				if a.tray.register() {
 					return
