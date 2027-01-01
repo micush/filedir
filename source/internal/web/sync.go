@@ -339,13 +339,16 @@ func (w *WebServer) handleSyncFolders(rw http.ResponseWriter, r *http.Request, w
 	for _, f := range files.FdSvc.Open() {
 		list = append(list, map[string]any{"id": f.Cfg.ID, "ignore": f.Cfg.Ignore, "max_file_mb": f.Cfg.MaxFileMB})
 	}
+	if f := ownFolder(who.private()); f != nil {
+		list = append(list, map[string]any{"id": core.PrivateName, "private": true, "ignore": f.Cfg.Ignore, "max_file_mb": 0, "limit": f.F.Quota()})
+	}
 	// put: this server takes a small file in one request; gzip: and files compressed
 	syncOK(rw, map[string]any{"folders": list, "user": who.claims.User, "read_only": who.ro, "put": true, "gzip": true, "version": core.Version()})
 }
 
 // handleSyncDirs names the folders inside a folder, without its files.
 func (w *WebServer) handleSyncDirs(rw http.ResponseWriter, r *http.Request, who syncWho) {
-	if f := w.fdFolderOf(rw, r.URL.Query().Get("folder")); f != nil {
+	if f := w.fdFolderOf(rw, r.URL.Query().Get("folder"), who.private()); f != nil {
 		syncOK(rw, map[string]any{"dirs": f.F.Dirs()})
 	}
 }
@@ -355,7 +358,7 @@ func (w *WebServer) handleSyncDirs(rw http.ResponseWriter, r *http.Request, who 
 // After a reset a client deletes only what the list says is deleted: a node that is still catching up lacks files.
 func (w *WebServer) handleSyncChanges(rw http.ResponseWriter, r *http.Request, who syncWho) {
 	q := r.URL.Query()
-	f := w.fdFolderOf(rw, q.Get("folder"))
+	f := w.fdFolderOf(rw, q.Get("folder"), who.private())
 	if f == nil {
 		return
 	}
@@ -398,7 +401,7 @@ func (w *WebServer) handleSyncChanges(rw http.ResponseWriter, r *http.Request, w
 // handleSyncBlocks lists a file's blocks, so that a client fetches only the ones it does not have (with Range on file).
 func (w *WebServer) handleSyncBlocks(rw http.ResponseWriter, r *http.Request, who syncWho) {
 	q := r.URL.Query()
-	f := w.fdFolderOf(rw, q.Get("folder"))
+	f := w.fdFolderOf(rw, q.Get("folder"), who.private())
 	if f == nil {
 		return
 	}
@@ -418,7 +421,7 @@ func (w *WebServer) handleSyncBlocks(rw http.ResponseWriter, r *http.Request, wh
 // changed since is refused (412) and not glued to the parts of the old one.
 func (w *WebServer) handleSyncFile(rw http.ResponseWriter, r *http.Request, who syncWho) {
 	q := r.URL.Query()
-	f := w.fdFolderOf(rw, q.Get("folder"))
+	f := w.fdFolderOf(rw, q.Get("folder"), who.private())
 	if f == nil {
 		return
 	}
@@ -523,7 +526,7 @@ func (w *WebServer) syncStartUpload(rw http.ResponseWriter, who syncWho, in sync
 	if clientsRefused(rw, who.sess, in.Path) {
 		return nil, nil, 0
 	}
-	f := w.fdFolderOf(rw, in.Folder)
+	f := w.fdFolderOf(rw, in.Folder, who.private())
 	if f == nil {
 		return nil, nil, 0
 	}
@@ -541,7 +544,7 @@ func (w *WebServer) syncStartUpload(rw http.ResponseWriter, who syncWho, in sync
 		syncFail(rw, cur, filesync.ErrStale)
 		return nil, nil, 0
 	}
-	if err := f.F.CheckRoom(in.Size); err != nil {
+	if err := f.F.CheckRoomFor(in.Path, in.Size); err != nil {
 		files.FdFail(rw, err)
 		return nil, nil, 0
 	}
@@ -626,7 +629,7 @@ func (w *WebServer) handleSyncMkdir(rw http.ResponseWriter, r *http.Request, who
 	if clientsRefused(rw, who.sess, in.Path) {
 		return
 	}
-	f := w.fdFolderOf(rw, in.Folder)
+	f := w.fdFolderOf(rw, in.Folder, who.private())
 	if f == nil {
 		return
 	}
@@ -647,7 +650,7 @@ func (w *WebServer) handleSyncDelete(rw http.ResponseWriter, r *http.Request, wh
 	if clientsRefused(rw, who.sess, in.Path) {
 		return
 	}
-	f := w.fdFolderOf(rw, in.Folder)
+	f := w.fdFolderOf(rw, in.Folder, who.private())
 	if f == nil {
 		return
 	}
@@ -670,7 +673,7 @@ func (w *WebServer) handleSyncRename(rw http.ResponseWriter, r *http.Request, wh
 	if clientsRefused(rw, who.sess, in.From, in.To) {
 		return
 	}
-	f := w.fdFolderOf(rw, in.Folder)
+	f := w.fdFolderOf(rw, in.Folder, who.private())
 	if f == nil {
 		return
 	}

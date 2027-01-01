@@ -56,4 +56,6 @@ On a second node, install it the same way. Then run `filedir --cluster-token` on
 
 Every node holds a full copy and fetches blocks from every node that has them. On links with high latency between nodes, raise the gateway timers (`hello_ms` 500, `hold_ms` 3000) so a slow link does not flip the gateway.
 
+**Private folders.** Everyone who can change files also has a `private` folder that only they can open, 10 GB each unless changed under **Configure ▸ Private folders**.
+
 **WebDAV.** Map `https://<files address>/dav/` as a network drive (Windows: Add a network location; Mac: Finder ▸ Go ▸ Connect to Server) and sign in with the same name and password as the files site.

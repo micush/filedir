@@ -38,6 +38,7 @@ const (
 )
 
 type davCred struct {
+	AD   bool // signed in against the directory
 	Ro   bool `json:"-"`
 	exp  time.Time
 	seen time.Time
@@ -73,7 +74,7 @@ func (c *DavCreds) Get(user, pass string) (cr davCred, ok, recent bool) {
 	return cr, time.Now().Before(cr.exp), time.Since(cr.seen) < 10*time.Minute
 }
 
-func (c *DavCreds) Put(user, pass string, ro bool) {
+func (c *DavCreds) Put(user, pass string, ro, ad bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.m == nil {
@@ -87,7 +88,7 @@ func (c *DavCreds) Put(user, pass string, ro bool) {
 			}
 		}
 	}
-	c.m[c.key(user, pass)] = davCred{Ro: ro, exp: now.Add(davCredTTL), seen: now}
+	c.m[c.key(user, pass)] = davCred{Ro: ro, AD: ad, exp: now.Add(davCredTTL), seen: now}
 }
 
 // ── where a URL points ──
@@ -95,13 +96,17 @@ func (c *DavCreds) Put(user, pass string, ro bool) {
 type DavTarget struct {
 	F       *FdFolder `json:"-"` // nil: the list of folders (there is no root folder)
 	Id, Rel string    `json:"-"`
+	Own     bool      `json:"-"` // whoever asks has a private folder, which is listed at the top
 }
 
 func (t DavTarget) Top() bool { return t.Rel == "" }
 
 // davResolve says which folder and which name in it a URL path is.  The first part names a synced folder when there is one of that name;
 // otherwise it is a name in the root folder.
-func DavResolve(urlPath string) (DavTarget, bool) {
+func DavResolve(urlPath string) (DavTarget, bool) { return DavResolveFor(urlPath, nil) }
+
+// DavResolveFor is DavResolve for someone whose private folder is own (nil: none).
+func DavResolveFor(urlPath string, own *FdFolder) (DavTarget, bool) {
 	p := strings.TrimPrefix(urlPath, DavPrefix)
 	p = strings.Trim(path.Clean("/"+p), "/")
 	if FdSvc == nil {
@@ -113,11 +118,17 @@ func DavResolve(urlPath string) (DavTarget, bool) {
 	}
 	if p == "" {
 		if root != nil {
-			return DavTarget{F: root, Id: core.FdRootID}, true
+			return DavTarget{F: root, Id: core.FdRootID, Own: own != nil}, true
 		}
-		return DavTarget{}, true
+		return DavTarget{Own: own != nil}, true
 	}
 	first, rest, _ := strings.Cut(p, "/")
+	if strings.EqualFold(first, core.PrivateName) { // never a name in the shared files
+		if own == nil || own.F == nil {
+			return DavTarget{}, false
+		}
+		return DavTarget{F: own, Id: core.PrivateName, Rel: rest}, true
+	}
 	if first != core.FdRootID {
 		if f := FdSvc.Get(first); f != nil && f.F != nil {
 			return DavTarget{F: f, Id: first, Rel: rest}, true
@@ -332,6 +343,9 @@ func DavChildren(t DavTarget, segs []string) ([]davItem, error) {
 			}
 			out = append(out, davItem{Href: davHref(append(append([]string{}, segs...), f.Cfg.ID), true), Name: f.Cfg.ID, Dir: true, mod: time.Now()})
 		}
+		if t.Own {
+			out = append(out, davItem{Href: davHref(append(append([]string{}, segs...), core.PrivateName), true), Name: core.PrivateName, Dir: true, mod: time.Now()})
+		}
 		if t.F == nil {
 			return out, nil
 		}
@@ -366,6 +380,8 @@ func DavFail(rw http.ResponseWriter, err error) {
 		code, msg = http.StatusPreconditionFailed, "that name is already there"
 	case errors.Is(err, filesync.ErrIsDir):
 		code, msg = http.StatusMethodNotAllowed, "that is a folder"
+	case errors.Is(err, filesync.ErrQuota):
+		code, msg = http.StatusInsufficientStorage, "your private folder is full"
 	case errors.Is(err, filesync.ErrTooBig):
 		code, msg = http.StatusRequestEntityTooLarge, "the file is larger than this folder allows"
 	case errors.Is(err, filesync.ErrNoMarker):

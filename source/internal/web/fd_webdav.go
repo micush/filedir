@@ -111,7 +111,7 @@ func (w *WebServer) davVerify(c *davCheck, ip, user, pass string) {
 		c.code, c.msg, c.retryAfter = http.StatusTooManyRequests, "too many failed sign-ins; wait", int(wait.Seconds())+1
 		return
 	}
-	readOnly, _, reason := w.verifyCreds(core.SiteFiles, user, pass, w.Policy.Load())
+	readOnly, viaLDAP, reason := w.verifyCreds(core.SiteFiles, user, pass, w.Policy.Load())
 	if reason != "" {
 		lockedFor := w.Release(true, keys...)
 		core.Warnf("web: WebDAV sign-in failed for %q from %s: %s", user, ip, reason)
@@ -129,7 +129,7 @@ func (w *WebServer) davVerify(c *davCheck, ip, user, pass string) {
 	if _, _, recent := w.dav.Get(user, pass); !recent {
 		core.Infof("web: login: %q signed in to WebDAV from %s (%s)", user, ip, AccessWord(readOnly))
 	}
-	w.dav.Put(user, pass, readOnly)
+	w.dav.Put(user, pass, readOnly, viaLDAP)
 	c.code, c.retryAfter, c.ro = 0, 0, readOnly
 }
 
@@ -161,7 +161,8 @@ func (w *WebServer) handleDAV(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	t, found := files.DavResolve(r.URL.Path)
+	own := w.davPrivate(r, user, ro)
+	t, found := files.DavResolveFor(r.URL.Path, own)
 	segs := files.DavSegs(r.URL.Path)
 	if !found {
 		http.Error(rw, "not found", http.StatusNotFound)
@@ -247,7 +248,7 @@ func (w *WebServer) handleDAV(rw http.ResponseWriter, r *http.Request) {
 		files.FdAudit(aud, "webdav: %s: made folder %s", t.Id, t.Rel)
 		rw.WriteHeader(http.StatusCreated)
 	case "MOVE", "COPY":
-		w.davMoveCopy(rw, r, t, aud)
+		w.davMoveCopy(rw, r, t, own, aud)
 	}
 }
 
@@ -336,7 +337,7 @@ func (w *WebServer) davPut(rw http.ResponseWriter, r *http.Request, t files.DavT
 	}
 }
 
-func (w *WebServer) davMoveCopy(rw http.ResponseWriter, r *http.Request, src files.DavTarget, aud *core.Session) {
+func (w *WebServer) davMoveCopy(rw http.ResponseWriter, r *http.Request, src files.DavTarget, own *files.FdFolder, aud *core.Session) {
 	move := r.Method == "MOVE"
 	if src.F == nil || src.Top() {
 		http.Error(rw, "a folder under Synced Folders cannot be moved or copied here", http.StatusForbidden)
@@ -347,7 +348,7 @@ func (w *WebServer) davMoveCopy(rw http.ResponseWriter, r *http.Request, src fil
 		http.Error(rw, "the destination is not here", http.StatusBadGateway)
 		return
 	}
-	dst, found := files.DavResolve(du.Path)
+	dst, found := files.DavResolveFor(du.Path, own)
 	if !found || dst.F == nil || dst.Top() {
 		http.Error(rw, "that destination is not allowed", http.StatusForbidden)
 		return
@@ -417,4 +418,14 @@ func (w *WebServer) davMoveCopy(rw http.ResponseWriter, r *http.Request, src fil
 	} else {
 		rw.WriteHeader(http.StatusCreated)
 	}
+}
+
+// davPrivate is the private folder of the WebDAV sign-in that r carries, which davAuth has just checked.
+func (w *WebServer) davPrivate(r *http.Request, user string, ro bool) *files.FdFolder {
+	_, pass, _ := r.BasicAuth()
+	cr, _, known := w.dav.Get(user, pass)
+	if !known { // what kind of account it is decides which folder: not guessed
+		return nil
+	}
+	return ownFolder(sessionPrivate(&core.Session{User: user, ReadOnly: ro, Ldap: cr.AD}))
 }

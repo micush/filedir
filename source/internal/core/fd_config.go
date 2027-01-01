@@ -18,6 +18,11 @@ type FilesConfig struct {
 	LimitUploadMbit   int `json:"limit_upload_mbit,omitempty"`
 	LimitDownloadMbit int `json:"limit_download_mbit,omitempty"`
 	LimitReplMbit     int `json:"limit_repl_mbit,omitempty"`
+	// Private folders: the size limit in GB (0: 10), and the limits of those who have their own, by folder key.
+	PrivateGB     int            `json:"private_gb,omitempty"`
+	PrivateOff    bool           `json:"private_off,omitempty"` // private folders are switched off (they are on unless set)
+	PrivateDir    string         `json:"private_dir,omitempty"` // where they are kept; "": beside the root folder
+	PrivateLimits map[string]int `json:"private_limits,omitempty"`
 }
 
 const fdMaxLimitMbit = 100000
@@ -56,7 +61,13 @@ func (f *FilesConfig) clone() *FilesConfig {
 	if f == nil {
 		return nil
 	}
-	c := &FilesConfig{MaxDiskPct: f.MaxDiskPct, LimitUploadMbit: f.LimitUploadMbit, LimitDownloadMbit: f.LimitDownloadMbit, LimitReplMbit: f.LimitReplMbit}
+	c := &FilesConfig{MaxDiskPct: f.MaxDiskPct, LimitUploadMbit: f.LimitUploadMbit, LimitDownloadMbit: f.LimitDownloadMbit, LimitReplMbit: f.LimitReplMbit, PrivateGB: f.PrivateGB, PrivateOff: f.PrivateOff, PrivateDir: f.PrivateDir}
+	for k, v := range f.PrivateLimits {
+		if c.PrivateLimits == nil {
+			c.PrivateLimits = map[string]int{}
+		}
+		c.PrivateLimits[k] = v
+	}
 	for _, fc := range f.Folders {
 		fc.Ignore = append([]string(nil), fc.Ignore...)
 		if len(fc.Ignore) == 0 {
@@ -64,7 +75,7 @@ func (f *FilesConfig) clone() *FilesConfig {
 		}
 		c.Folders = append(c.Folders, fc)
 	}
-	if len(c.Folders) == 0 && c.MaxDiskPct == 0 && c.LimitUploadMbit == 0 && c.LimitDownloadMbit == 0 && c.LimitReplMbit == 0 {
+	if len(c.Folders) == 0 && c.MaxDiskPct == 0 && c.LimitUploadMbit == 0 && c.LimitDownloadMbit == 0 && c.LimitReplMbit == 0 && c.PrivateGB == 0 && !c.PrivateOff && c.PrivateDir == "" && c.PrivateLimits == nil {
 		return nil
 	}
 	return c
@@ -81,6 +92,30 @@ func (f *FilesConfig) Validate() error {
 	for _, v := range []int{f.LimitUploadMbit, f.LimitDownloadMbit, f.LimitReplMbit} {
 		if v < 0 || v > fdMaxLimitMbit {
 			return fmt.Errorf("files: a bandwidth limit is from 1 to %d Mbit/s (0: none)", fdMaxLimitMbit)
+		}
+	}
+	if f.PrivateGB < 0 || f.PrivateGB > PrivateMaxGB || len(f.PrivateLimits) > 100000 {
+		return fmt.Errorf("files: a private folder limit is from 1 to %d GB", PrivateMaxGB)
+	}
+	if d := f.PrivateDir; d != "" {
+		if !filepath.IsAbs(d) || filepath.Clean(d) == string(filepath.Separator) {
+			return fmt.Errorf("files: the base folder of the private folders is a full path, such as /srv/private")
+		}
+		f.PrivateDir = filepath.Clean(d)
+		for _, fc := range f.Folders {
+			if a, b := filepath.Clean(fc.Path)+"/", f.PrivateDir+"/"; strings.HasPrefix(a, b) || strings.HasPrefix(b, a) {
+				return fmt.Errorf("files: the private folders cannot be inside the folder %s, or around it", fc.ID)
+			}
+		}
+	}
+	for _, v := range f.PrivateLimits {
+		if v < 1 || v > PrivateMaxGB {
+			return fmt.Errorf("files: a private folder limit is from 1 to %d GB", PrivateMaxGB)
+		}
+	}
+	for i := range f.Folders { // a synced folder of that name would take the place of people's own
+		if strings.EqualFold(f.Folders[i].ID, PrivateName) {
+			f.Folders[i].ID = PrivateMoved
 		}
 	}
 	ids, paths := map[string]bool{}, []string{}

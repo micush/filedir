@@ -24,6 +24,7 @@ It is a single Go program that uses nothing outside the standard library. It sha
 - [Anycast addresses, BGP and OSPF](#anycast-addresses-bgp-and-ospf)
 - [Neighbor discovery (LLDP)](#neighbor-discovery-lldp)
 - [File distribution](#file-distribution)
+- [Private folders](#private-folders)
 - [DNS registration](#dns-registration)
 - [Configuration file](#configuration-file)
 - [Build from source](#build-from-source)
@@ -53,6 +54,7 @@ It is a single Go program that uses nothing outside the standard library. It sha
 - **WebDAV**, to mount the folders as a network drive.
 - **A files site** on the shared addresses for people who only need their files, with its own sign-in and groups.
 - **Public links** that download one file for 1 to 30 days.
+- **A private folder** for everyone who can change files, which only they can open. See [Private folders](#private-folders).
 - **Sync clients** for Windows, macOS and Linux, which keep chosen folders on a computer in step both ways and update themselves. See [Sync clients](#sync-clients).
 - **Upload from URL**: the node fetches a file by itself.
 
@@ -406,6 +408,20 @@ A change is noticed by a scan every 30 s, and by an immediate scan after anythin
 **The files site.** It is always on, and one list of groups decides who may sign in: **Full-access groups** and **Read-only groups** (Configure ▸ Web GUI) open the management GUI and the files site at that level, and **Files-only groups** and **Files-only read-only** open the files site alone, for people who must not get the rest. The same names are looked for on the host and, when LDAP is set up, in the directory (there are no groups under Users ▸ LDAP any more). Every gateway address then answers on the MCP port (443 by default) with a sign-in page and the Files page, next to `/mcp`. Sign-in is a host (PAM) account in one of those groups or, when LDAP is set up, a directory account in one of them, nested groups included; the host account must exist on every node, which a directory group through sssd does. Nothing else is served there: every other path is a 404, and its sessions have a cookie of their own that the management GUI refuses (and the reverse). Sessions are sent to the other nodes when they are made or ended and as they are used, and a node that meets a cookie it does not know asks the others, so a person keeps their session when the node serving them changes. The management GUI stays on each node's own address (`web.listen`).
 
 **Limits.** Blocks of a big file are taken in random order, not rarest first. A small file (under 8 blocks) is only offered once a node has all of it. A file's name must be valid on every node (no `..`, no control characters). Keep the nodes' clocks roughly in step, because conflicts are decided by modification time.
+
+## Private folders
+
+Everyone who can change files has a folder called `private`, made at their first sign-in. It is on the Files page, over WebDAV (`/dav/private/`) and in the sync clients' list of folders. Only its owner can open it: an administrator cannot, MCP cannot, and no public link can be made to a file in it. (Anyone with root on a node can read the files on its disk.) Read-only accounts have none.
+
+**On or off.** Private folders are on unless the **On** box under **Configure ▸ Private folders** is unticked. Off, they are gone from the files site, WebDAV and the sync clients, for everybody, and their files stay on the disk; on again, they are back. The name stays reserved.
+
+**Size limit.** 10 GB each unless changed. Under **Configure ▸ Private folders**, **Default limit** is the limit of everyone without one of their own, and changing it changes theirs. A number in a person's **Limit (GB)** stays when the default changes; empty the field to put them back on the default. Past its limit a folder takes no new files; nothing is deleted. The trash (30 days) is not counted.
+
+**Accounts.** The folder belongs to the account and its kind: a local `pat`, a directory `pat` and `pat@example.com` are three people. Removing an account leaves its files on the disk, and **a new account of the same name and kind gets them**: if that is somebody else, first remove, on every node, the folder and its index (`/var/lib/filedir/files-private/<name of the folder>`).
+
+**On the nodes.** The files are under one base folder, by default `<path of the root folder>.private/` (without a root folder, `/var/lib/filedir/private/`), and are copied between the nodes like the shared files. **Base folder** under **Configure ▸ Private folders** puts them elsewhere: the same path on every node, outside the synced folders. Each node moves what it has, and private folders cannot be reached while it does. A move to another disk copies the files and leaves the originals under names ending in `~moved`, which you remove when satisfied. If a node cannot move them they stay where they are, and the page says why. A folder that goes missing (a disk not mounted) is not recreated empty.
+
+**The name is reserved.** No top-level folder of the shared files can be called `private`, in any capitals. One that exists when the node is upgraded is renamed to `private-shared`, with its files. Deeper folders may use the name.
 
 ## DNS registration
 

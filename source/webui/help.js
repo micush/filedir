@@ -65,6 +65,18 @@ const FILEDIR_HELP = {
       ["cli", "filedir --canvas\nfiledir --canvas-pause gateway|anycast ... --scope node|all\nfiledir --canvas-add gateway --vip 10.0.0.1/24 --interface eth0\nfiledir --canvas-set gateway --group 100 --vip 10.0.0.2/24\nfiledir --canvas-set gateway --group 100 --label \"Core\"   (--label - clears it)\nfiledir --canvas-add anycast --group 100 --address 203.0.113.123\nfiledir --canvas-move anycast --group 100 --address 203.0.113.123 --to 1\nfiledir --canvas-del node --group 100 --node NODE   (--canvas-add node puts it back)\nfiledir --test-vmac --group 100\nfiledir --canvas-del gateway --group 100"],
     ],
   },
+  private: {
+    title: "Configure: Private folders",
+    body: [
+      "Everyone who can change files has a folder called `private`, which only they can open: on the Files page, over WebDAV and in FileDirector Sync. It is made at their first sign-in. Read-only accounts have none.",
+      ["h", "What you can do here"],
+      ["ul", ["Switch private folders off, or on again.", "Keep them somewhere else.", "Change the size limit for everyone, or for one person."]],
+      "Everything here is saved at once: the box as you click it, a limit as you leave its field or press Enter.",
+      ["fields", [["On", "Whether there are private folders at all. On unless unticked. Off, nobody sees or reaches them, and their files stay on the disk; on again, they are back."], ["Base folder", "Where the private folders are kept, the same path on every node. Empty is beside the root folder (shown in grey). Change it and each node moves the folders there; while it does, they cannot be reached. On another disk they are copied, and the originals stay under names ending in `~moved`, for you to remove. It cannot be inside a synced folder."], ["Default limit", "The size limit, in GB, of everyone who has not been given their own. Changing it changes theirs. 10 unless set."], ["Limit (GB)", "One person's own limit. It stays when the default changes. Empty the field to put them back on the default."], ["Used", "What their files add up to. The trash is not counted, so the disk use can be more."]]],
+      "Past its limit a folder takes no new files. Nothing is deleted, also when a limit is set below what is there.",
+      "A top-level folder of the shared files that is called `private` is renamed to `private-shared`: the name is reserved.",
+    ],
+  },
   config_files: {
     title: "Configure: Folders",
     body: [

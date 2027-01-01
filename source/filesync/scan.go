@@ -16,7 +16,18 @@ func (f *Folder) Scan() (int, error) {
 	return f.scan()
 }
 
+// Retire closes a folder whose files are about to be moved: a scan under way is finished first, and none starts after.
+func (f *Folder) Retire() error {
+	f.op.Lock()
+	defer f.op.Unlock()
+	f.retired = true
+	return f.ix.close()
+}
+
 func (f *Folder) scan() (int, error) {
+	if f.retired {
+		return 0, ErrNoMarker
+	}
 	if err := f.marker(); err != nil {
 		return 0, err
 	}

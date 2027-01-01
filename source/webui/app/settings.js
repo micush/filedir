@@ -1182,6 +1182,8 @@ const makeConfigView = (only) => {
       const v = folders.get(), f = v.folders || [], extra = {};
       if (v.max_disk_pct && v.max_disk_pct !== 80) extra.max_disk_pct = v.max_disk_pct;
       for (const k of ["limit_upload_mbit", "limit_download_mbit", "limit_repl_mbit"]) if (v[k]) extra[k] = v[k];
+      const was = set.files || {};   // the private folder limits are set on their own page: kept as they are
+      for (const k of ["private_gb", "private_off", "private_dir", "private_limits"]) if (was[k]) extra[k] = was[k];
       return f.length || Object.keys(extra).length ? { files: Object.assign(f.length ? { folders: f } : {}, extra) } : {};
     };
     const priv = privacyForm(set.privacy);

@@ -58,6 +58,9 @@ func (f *Folder) RenameIgnored(from, to string) error {
 	if err != nil {
 		return err
 	}
+	if err := f.reserved(to); err != nil {
+		return err
+	}
 	st, err := os.Lstat(a)
 	if os.IsNotExist(err) {
 		return ErrNotFound
@@ -87,5 +90,10 @@ func (f *Folder) RenameIgnored(from, to string) error {
 		return err
 	}
 	syncDir(filepath.Dir(b))
+	if f.Quota() > 0 {
+		f.qmu.Lock()
+		f.pendLocked(to, st.Size())
+		f.qmu.Unlock()
+	}
 	return nil // the next scan records what is at the new name
 }

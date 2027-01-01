@@ -46,7 +46,7 @@ func TestSyncDirectoryNoServiceAccount(t *testing.T) {
 	if !claims.N || claims.E-claims.I != 4*3600 {
 		t.Fatalf("claims %s", raw)
 	}
-	if list, ro, err := c.Folders(ctx); err != nil || ro || len(list) != 1 {
+	if list, ro, err := c.Folders(ctx); err != nil || ro || len(list) != 2 || list[1].ID != "private" {
 		t.Fatal(list, ro, err)
 	}
 	b, ro, err := sign("bob", "bobpw")

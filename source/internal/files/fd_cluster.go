@@ -73,10 +73,17 @@ type FdService struct {
 	cl       *cluster.Cluster // nil: not clustered (tests)
 	stateDir string           // where the file sync keeps its own state ("" in tests: a temporary folder)
 
-	Mu      sync.Mutex `json:"-"`
-	cancel  context.CancelFunc
-	Folders map[string]*FdFolder `json:"-"`
-	srcs    map[string]*fdSource // by peer node id
+	Mu                 sync.Mutex `json:"-"`
+	cancel             context.CancelFunc
+	Folders            map[string]*FdFolder `json:"-"`
+	private            map[string]*FdFolder // people's private folders, by key; apart, so that nothing that goes through Folders reaches them
+	pmu                sync.Mutex           // the four below
+	pbase              string               // where the private folders are
+	pmoving            bool
+	pfailed, pfailedTo string
+	pfailedAt          time.Time
+	rounds             int                  // of SyncAll
+	srcs               map[string]*fdSource // by peer node id
 
 	CfgFn   func() core.FilesConfig `json:"-"` // a test's own configuration
 	Served  atomic.Int64            `json:"-"` // blocks this node has sent to peers
@@ -151,8 +158,13 @@ func (s *FdService) Stop() {
 	}
 	fs := s.Folders
 	s.Folders = map[string]*FdFolder{}
+	ps := s.private
+	s.private = nil
 	s.Mu.Unlock()
 	for _, f := range fs {
+		f.close()
+	}
+	for _, f := range ps {
 		f.close()
 	}
 }
@@ -234,6 +246,7 @@ func (s *FdService) Reconcile() {
 		}
 		s.Mu.Unlock()
 	}
+	s.reconcilePrivate()
 }
 
 func fdSameCfg(a, b core.FolderCfg) bool {
@@ -250,7 +263,7 @@ func (s *FdService) open(fc core.FolderCfg) (*FdFolder, error) {
 	cfg := filesync.Config{
 		ID: fc.ID, Root: fc.Path, DBDir: filepath.Join(dir, "files", FdDBName(fc.ID)), Node: filesync.NodeID(s.SelfID()),
 		Ignore: fc.Ignore, IgnorePerms: fc.IgnorePerms, MaxFileSize: int64(fc.MaxFileMB) << 20, MaxUsedPct: s.config().DiskPct(), TrashDays: fc.TrashDays,
-		Create: true, Peers: func(name string, v filesync.Vector) []filesync.Source { return s.holders(fc.ID, name, v) },
+		Create: true, Reserved: fdReserved(fc.ID), Peers: func(name string, v filesync.Vector) []filesync.Source { return s.holders(fc.ID, name, v) },
 		Swarm: s.swarm,
 		Logf:  func(format string, args ...any) { core.Warnf("files: "+fc.ID+": "+format, args...) },
 	}
@@ -293,7 +306,7 @@ func (s *FdService) convert(fc core.FolderCfg, cfg filesync.Config) *FdFolder {
 }
 
 func (s *FdService) ScanAll() {
-	for _, f := range s.list() {
+	for _, f := range append(s.list(), s.privates()...) {
 		f.scanNow()
 	}
 }
@@ -305,6 +318,9 @@ func (f *FdFolder) scanNow() {
 		return
 	}
 	n, err := f.F.Scan()
+	if err == nil && f.Cfg.ID == core.FdRootID && f.moveReservedAside() {
+		n++
+	}
 	f.Mu.Lock()
 	f.Scanned = time.Now()
 	f.scanErr = ""
@@ -318,7 +334,7 @@ func (f *FdFolder) scanNow() {
 }
 
 func (s *FdService) maintain() {
-	for _, f := range s.list() {
+	for _, f := range append(s.list(), s.privates()...) {
 		if f.F != nil {
 			f.F.Maintain()
 		}
@@ -350,6 +366,14 @@ func (s *FdService) Source(p core.ClusterPeer) *fdSource {
 func (s *FdService) SyncAll() {
 	peers := s.OtherPeers()
 	folders := s.list()
+	s.Mu.Lock()
+	all := s.rounds%fdPrivateRounds == 0
+	s.rounds++
+	s.Mu.Unlock()
+	if all { // private folders: a change is told at once (tellPeers), so they are asked about now and then only
+		s.findPrivate(peers)
+		folders = append(folders, s.privates()...)
+	}
 	var wg sync.WaitGroup
 	for _, f := range folders {
 		if f.F == nil {
@@ -641,7 +665,7 @@ func (s *FdService) peerFilesHave(rw http.ResponseWriter, r *http.Request, calle
 		core.JsonError(rw, http.StatusBadRequest, "bad request")
 		return
 	}
-	f := s.Get(q.Folder)
+	f := s.getAny(q.Folder)
 	if f == nil || f.F == nil {
 		core.JsonError(rw, http.StatusNotFound, "no such folder here")
 		return
@@ -669,7 +693,7 @@ func (s *FdService) peerFilesBlocks(rw http.ResponseWriter, r *http.Request, cal
 		core.JsonError(rw, http.StatusBadRequest, "bad request")
 		return
 	}
-	f := s.Get(q.Folder)
+	f := s.getAny(q.Folder)
 	if f == nil || f.F == nil {
 		core.JsonError(rw, http.StatusNotFound, "no such folder here")
 		return
@@ -703,13 +727,14 @@ func (s *FdService) peerFilesBlocks(rw http.ResponseWriter, r *http.Request, cal
 // peerRoutes are this node's answers on the file transfer port.
 func (s *FdService) peerRoutes() map[string]core.PeerHandler {
 	return map[string]core.PeerHandler{
-		"/cluster/files/index":  s.peerFilesIndex,
-		"/cluster/files/block":  s.peerFilesBlock,
-		"/cluster/files/blocks": s.peerFilesBlocks,
-		"/cluster/files/speed":  s.peerFilesSpeed,
-		"/cluster/files/have":   s.peerFilesHave,
-		"/cluster/files/status": s.peerFilesStatus,
-		"/cluster/files/notify": s.peerFilesNotify,
+		"/cluster/files/index":   s.peerFilesIndex,
+		"/cluster/files/block":   s.peerFilesBlock,
+		"/cluster/files/blocks":  s.peerFilesBlocks,
+		"/cluster/files/speed":   s.peerFilesSpeed,
+		"/cluster/files/have":    s.peerFilesHave,
+		"/cluster/files/status":  s.peerFilesStatus,
+		"/cluster/files/notify":  s.peerFilesNotify,
+		"/cluster/files/private": s.peerFilesPrivate,
 	}
 }
 
@@ -733,7 +758,7 @@ func (s *FdService) tellPeers(folder string) {
 	if s.cl == nil || !s.cl.Enabled() {
 		return
 	}
-	f := s.Get(folder)
+	f := s.getAny(folder)
 	if f == nil {
 		return
 	}
@@ -788,7 +813,7 @@ func (s *FdService) peerFilesNotify(rw http.ResponseWriter, r *http.Request, cal
 		core.JsonError(rw, http.StatusBadRequest, "bad request")
 		return
 	}
-	if f := s.Get(q.Folder); f != nil && f.F != nil {
+	if f := s.getAny(q.Folder); f != nil && f.F != nil {
 		s.syncSoon(f, caller)
 	}
 	rw.Header().Set("Content-Type", "application/json")
@@ -832,7 +857,7 @@ func (s *FdService) peerFilesIndex(rw http.ResponseWriter, r *http.Request, call
 		core.JsonError(rw, http.StatusConflict, "this node hashes blocks with "+filesync.HashName+" (filedir 81 or later) and you do not: update this node to the same version of filedir as the others")
 		return
 	}
-	f := s.Get(q.Folder)
+	f := s.getAny(q.Folder)
 	if f == nil || f.F == nil {
 		core.JsonError(rw, http.StatusNotFound, "no such folder here")
 		return
@@ -853,7 +878,7 @@ func (s *FdService) peerFilesBlock(rw http.ResponseWriter, r *http.Request, call
 		core.JsonError(rw, http.StatusBadRequest, "bad request")
 		return
 	}
-	f := s.Get(q.Folder)
+	f := s.getAny(q.Folder)
 	if f == nil || f.F == nil {
 		core.JsonError(rw, http.StatusNotFound, "no such folder here")
 		return
@@ -879,7 +904,7 @@ func (s *FdService) EmptyTrashOn(mount string) {
 	if syscall.Stat(mount, &md) != nil {
 		return
 	}
-	for _, f := range s.list() {
+	for _, f := range append(s.list(), s.privates()...) {
 		if f.F == nil {
 			continue
 		}
@@ -922,4 +947,12 @@ func (f *FdFolder) TrashStale() {
 	f.trashMu.Lock()
 	f.trashAt = time.Time{}
 	f.trashMu.Unlock()
+}
+
+// fdReserved are the names that cannot be made at a folder's top.
+func fdReserved(id string) []string {
+	if id == core.FdRootID {
+		return []string{core.PrivateName}
+	}
+	return nil
 }

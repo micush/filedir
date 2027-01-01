@@ -1330,3 +1330,8 @@ table.fm tr.fm-row { transition: background .15s ease; }
 table.fm tr.fm-row:hover { background: rgba(255,255,255,.045); }
 table.fm tr.fm-row.sel, table.fm tr.fm-row.sel:hover { background: color-mix(in srgb, var(--accent, #2457d6) 24%, transparent); box-shadow: inset 2px 0 0 var(--accent, #2457d6); }
 table.fm tr.fm-row td { border-color: rgba(255,255,255,.05); }
+
+/* Private folders: a limit is a small number, not a field the width of the card. */
+.private-default { display: flex; align-items: center; gap: .5rem; margin-bottom: .75rem; }
+.private-limits input.gb[type=number] { width: 72px; min-width: 0; max-width: 72px; flex: none; }
+.private-limits input.dir[type=text] { width: 22rem; max-width: 100%; flex: none; }

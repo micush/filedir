@@ -37,25 +37,31 @@ type Config struct {
 	// Swarm names the other nodes that may be pulling the same file right now, which can be asked which blocks of it they have: a big
 	// download is shared among them while it runs.  Their sources should also be Havers.
 	Swarm      func() []Source
-	Create     bool // make Root and its marker if missing: for a folder that is new on this node
+	Quota      func() int64 // the most the folder's files may add up to, in bytes (nil or 0: no limit)
+	Reserved   []string     // names that cannot be made at the folder's top, in any letter case
+	Create     bool         // make Root and its marker if missing: for a folder that is new on this node
 	Now        func() time.Time
 	WatchEvery time.Duration // how often a running sync asks the peer what it has deleted (default 2 s; tests make it short)
 }
 
 // Folder is one synced folder on this node.
 type Folder struct {
-	cfg    Config
-	root   string
-	ix     *index
-	op     sync.Mutex // one scan, sync or maintenance at a time
-	wmu    sync.Mutex // held while a file is put in place, so that a write on a condition (syncapi.go) is one step
-	hook   func(stage string) error
-	hookMu sync.Mutex
-	flyMu  sync.Mutex
-	fly    map[string]*flight // the downloads under way here, by name: what has arrived of them is served to the others
-	dm     dooms              // what was deleted while a sync was running (doom.go)
-	nt     notes
-	pq     pendingPuts
+	cfg     Config
+	root    string
+	ix      *index
+	op      sync.Mutex // one scan, sync or maintenance at a time
+	wmu     sync.Mutex // held while a file is put in place, so that a write on a condition (syncapi.go) is one step
+	hook    func(stage string) error
+	hookMu  sync.Mutex
+	flyMu   sync.Mutex
+	fly     map[string]*flight // the downloads under way here, by name: what has arrived of them is served to the others
+	dm      dooms              // what was deleted while a sync was running (doom.go)
+	nt      notes
+	pq      pendingPuts
+	retired bool // under op (Retire)
+
+	qmu    sync.Mutex       // the size limit (quota.go)
+	qpend  map[string]int64 // written here, maybe not in the index yet
 	tmu    sync.Mutex
 	tStamp string    // the trash folder that deletions arriving from other nodes go into (see pullStamp)
 	tLast  time.Time // when the last of them arrived

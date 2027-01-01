@@ -111,7 +111,7 @@ VIEWS.files = (() => {
   const size = (n) => (n >= 1073741824 ? (n / 1073741824).toFixed(1) + " GB" : n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : n >= 1024 ? (n / 1024).toFixed(1) + " kB" : n + " B");
   const stamp = (u) => (u ? new Date(u * 1000).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "");
   const q = (extra, fo) => new URLSearchParams({ folder: fo || kept.folder, ...extra }).toString();
-  const icon = (e) => (e.kind === "dir" ? "📁" : e.kind === "link" ? "🔗" : "📄");
+  const icon = (e) => (e.mount === "private" ? "🔒" : e.kind === "dir" ? "📁" : e.kind === "link" ? "🔗" : "📄");
   // the list as a table, or as large icons (the same rows, laid out as tiles): remembered in this browser
   let iconView = false;
   try { iconView = localStorage.getItem("filedir.fm.view") === "icons"; } catch (_) { /* no storage: the list */ }
@@ -555,7 +555,7 @@ VIEWS.files = (() => {
     // one Copy menu for a file: its link on this site, a public link anyone can use (not for read-only accounts), and its path
     e.mount ? ["Copy path", () => copyText(e.mount)] : ["Copy", [
       ...(!ro() ? [["To paste", () => toClip([e])]] : []), ...(canEdit() ? [["Duplicate", () => duplicate([e])]] : []),
-      ...(e.kind === "file" ? [["Link location", () => copyLink(e, fof(e))], ...(!ro() ? [["Public link…", () => publicLink(e, fof(e))]] : [])] : []),
+      ...(e.kind === "file" ? [["Link location", () => copyLink(e, fof(e))], ...(!ro() && fof(e) !== "private" ? [["Public link…", () => publicLink(e, fof(e))]] : [])] : []),
       ["Path", () => copyText(e.path)]]],
     ...(canEdit() && !e.mount ? [["Rename…", () => rename(e)], ["Delete…", () => removeMany([e]), "danger"]] : searching() && !ro() && !trash.on && !e.mount ? [["Delete…", () => removeMany([e]), "danger"]] : []),
     "-",
@@ -677,6 +677,7 @@ VIEWS.files = (() => {
     const bytes = selected().reduce((a, e) => a + (e.kind === "file" ? e.size : 0), 0);
     foot.title = f ? (f.peers || []).filter((x) => x.error).map((x) => (x.name || x.node) + ": " + x.error).join("\n") : "";
     clear(foot).append(...[...jobs.values()].map((n) => h("div", { class: "fm-job" }, n)), progress ? progress : jobs.size ? "" : trash.on ? "Trash of " + (trash.folder === ROOT ? "the root folder" : trash.folder) + " on " + whose() + ": " + (n ? n + " selected" : plural(realRows(entries).length, "item", "items") + (trash.when ? "" : ", newest first")) : searching() && !n ? (truncated ? "More than " + entries.length.toLocaleString() + " matches; the first are shown" : plural(entries.length, "match", "matches")) + " in " + scopeName() : n ? n.toLocaleString() + " selected" + (bytes ? " (" + size(bytes) + ")" : "")
+      : f && f.limit ? size(f.bytes) + " of " + size(f.limit).replace(".0 ", " ") + " used"
       : f ? f.files.toLocaleString() + " files, " + f.dirs.toLocaleString() + " folders, " + size(f.bytes) + " in this folder" +
         (f.conflicts ? "; " + f.conflicts + " conflict cop" + (f.conflicts === 1 ? "y" : "ies") : "") + (f.scanned ? "; scanned " + stamp(f.scanned) : "") + (f.error ? ". Problem: " + f.error : "") + ((f.peers || []).filter((x) => x.error).map((x) => ". Not syncing with " + (x.name || x.node) + ": " + whyShort(x.error)).join("")) : "");
   }
@@ -752,7 +753,7 @@ VIEWS.files = (() => {
       } },
       h("button", { type: "button", class: "tw" + ((sub && !sub.length) || leaf.has(k) ? " none" : ""), tabindex: "-1", "aria-hidden": "true", onclick: (ev) => { ev.stopPropagation(); if (allOfThem(ev)) toggleAll(!isOpen); else toggle(fo, p); } }, isOpen ? "▾" : "▸"),
       treeRenaming === k ? h("span", { class: "tl" }, (here || within ? "📂 " : "📁 "), treeRenameInput(fo, p))
-        : h("span", { class: "tl", onclick: () => treeNameClick(fo, p), ondblclick: () => clearTimeout(treeTimer) }, (here || within ? "📂 " : "📁 ") + name));   // the folder that is open, and every folder above it, show an open folder
+        : h("span", { class: "tl", onclick: () => treeNameClick(fo, p), ondblclick: () => clearTimeout(treeTimer) }, (fo === "private" && !p ? "🔒 " : here || within ? "📂 " : "📁 ") + name));   // the folder that is open, and every folder above it, show an open folder
     row.style.paddingLeft = (0.3 + depth * 1.05) + "rem";
     out.push(row);
     if (isOpen && sub) for (const c of sub) { if (c.mount) treeNode(c.mount, "", c.name, depth + 1, out); else treeNode(fo, join(p, c.name), c.name, depth + 1, out); }
@@ -765,8 +766,9 @@ VIEWS.files = (() => {
     const had = tree.contains(document.activeElement);
     const rows = [];
     for (const f of hasRoot() ? folders.filter((x) => x.id === ROOT) : folders) treeNode(f.id, "", f.id, 0, rows);   // with a root, the others hang under it
-    if (SITE !== "files" && !sro() && folders.length) {   // at the very end: the trash of the open folder
-      const fo = trash.on ? trash.folder : kept.folder;
+    const own = SITE === "files" && folders.some((f) => f.id === "private");   // there the one trash to be had is one's own
+    if ((SITE !== "files" || own) && !sro() && folders.length) {   // at the very end: the trash of the open folder
+      const fo = own ? "private" : trash.on ? trash.folder : kept.folder;
       rows.push(h("div", { class: "tn trashn" + (trash.on ? " cur" : ""), role: "treeitem", "aria-level": "1", "aria-selected": trash.on ? "true" : "false", tabindex: trash.on ? "0" : "-1", title: "The trash of " + (fo === ROOT ? "the root folder" : fo) + " on " + whose(),
         onclick: () => goTrash(fo), oncontextmenu: (ev) => rowMenu([["Open", () => goTrash(fo)], ["Empty trash…", () => emptyTrash(fo)]])(ev),
         onkeydown: (ev) => { if (ev.key === "Enter") goTrash(fo); } },

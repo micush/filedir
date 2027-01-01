@@ -47,7 +47,7 @@ func (w *WebServer) handleFilesShare(rw http.ResponseWriter, r *http.Request, s 
 		core.JsonError(rw, http.StatusServiceUnavailable, "no key to sign a public link with on this node")
 		return
 	}
-	f := w.fdFolderOf(rw, in.Folder)
+	f := w.fdFolderOf(rw, in.Folder, "") // a link is never made to a private folder
 	if f == nil {
 		return
 	}
@@ -91,7 +91,7 @@ func (w *WebServer) handleLinkUpload(rw http.ResponseWriter, r *http.Request) {
 	if clientsRefused(rw, nil, l.Path) {
 		return
 	}
-	f := w.fdFolderOf(rw, l.Folder)
+	f := w.fdFolderOf(rw, l.Folder, "")
 	if f == nil {
 		return
 	}

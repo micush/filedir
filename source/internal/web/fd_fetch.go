@@ -28,7 +28,7 @@ func (w *WebServer) handleFilesFetch(rw http.ResponseWriter, r *http.Request, s 
 		core.JsonError(rw, http.StatusBadRequest, "give a web address that starts with http:// or https://")
 		return
 	}
-	f := w.fdFolderOf(rw, in.Folder)
+	f := w.fdFolderOf(rw, in.Folder, sessionPrivate(s))
 	if f == nil {
 		return
 	}
@@ -80,7 +80,7 @@ func (w *WebServer) handleFilesFetch(rw http.ResponseWriter, r *http.Request, s 
 		cancel()
 		return
 	}
-	job := &files.FdFetchJob{Id: RandToken(), User: s.User, Dest: dest, Host: u.Host, Total: res.ContentLength, State: "running", Cancel: cancel}
+	job := &files.FdFetchJob{Id: RandToken(), User: jobOwner(s), Dest: dest, Host: u.Host, Total: res.ContentLength, State: "running", Cancel: cancel}
 	files.FdFetchMu.Lock()
 	files.FdFetchJobs[job.Id] = job
 	files.FdFetchMu.Unlock()
@@ -125,7 +125,7 @@ func (w *WebServer) handleFilesFetch(rw http.ResponseWriter, r *http.Request, s 
 
 // handleFilesFetchStatus says how far a fetch is.
 func (w *WebServer) handleFilesFetchStatus(rw http.ResponseWriter, r *http.Request, s *core.Session) {
-	j := files.FdFetchJobOf(r.URL.Query().Get("id"), s.User)
+	j := files.FdFetchJobOf(r.URL.Query().Get("id"), jobOwner(s))
 	if j == nil {
 		core.JsonError(rw, http.StatusNotFound, "no such fetch on this node (it may have finished long ago, or be on another node)")
 		return
@@ -140,7 +140,7 @@ func (w *WebServer) handleFilesFetchStatus(rw http.ResponseWriter, r *http.Reque
 func (w *WebServer) handleFilesFetchCancel(rw http.ResponseWriter, r *http.Request, s *core.Session) {
 	var in struct{ ID string }
 	json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&in)
-	j := files.FdFetchJobOf(in.ID, s.User)
+	j := files.FdFetchJobOf(in.ID, jobOwner(s))
 	if j == nil {
 		core.JsonError(rw, http.StatusNotFound, "no such fetch on this node")
 		return

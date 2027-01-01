@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"filedir/internal/core"
@@ -16,7 +17,11 @@ func (w *WebServer) handleFilesStatus(rw http.ResponseWriter, r *http.Request, s
 		return
 	}
 	if r.URL.Query().Get("local") == "1" {
-		core.WriteJSON(rw, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"nodes": []files.FdNodeStatus{files.FdSvc.Status()}, "link_host": filesLinkHost(w.Status.Sup().Config())}})
+		own := files.FdSvc.Status()
+		if st, _, ok := ownStatus(s); ok {
+			own.Folders = append(own.Folders, st)
+		}
+		core.WriteJSON(rw, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"nodes": []files.FdNodeStatus{own}, "link_host": filesLinkHost(w.Status.Sup().Config())}})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
@@ -39,7 +44,7 @@ func (w *WebServer) handleFilesSearch(rw http.ResponseWriter, r *http.Request, s
 	if limit <= 0 || limit > 1000 {
 		limit = 500
 	}
-	list, total := files.FdSvc.Search(q.Get("q"), limit, q.Get("folder"), q.Get("path"))
+	list, total := files.FdSvc.SearchWith(ownFolder(sessionPrivate(s)), q.Get("q"), limit, q.Get("folder"), q.Get("path"))
 	if s.Site == core.SiteFiles { // which node changed a file is the cluster's business
 		for i := range list {
 			list[i].By = ""
@@ -66,7 +71,25 @@ func (w *WebServer) handleFilesList(rw http.ResponseWriter, r *http.Request, s *
 	if limit <= 0 || limit > 5000 {
 		limit = 1000
 	}
-	list, total, ok := files.FdSvc.List(q.Get("folder"), q.Get("path"), limit, q.Get("dirs") == "1")
+	key, dirs := sessionPrivate(s), q.Get("dirs") == "1"
+	var own *files.FdFolder
+	folder := q.Get("folder")
+	if folder == core.PrivateName || folder == core.FdRootID && strings.Trim(q.Get("path"), "/") == "" {
+		own = ownFolder(key)
+	}
+	var list []files.FileView
+	var total int
+	var ok bool
+	if folder == core.PrivateName {
+		list, total, ok = files.FdSvc.ListFolder(own, folder, q.Get("path"), limit, dirs)
+	} else {
+		list, total, ok = files.FdSvc.List(folder, q.Get("path"), limit, dirs)
+		if ok && own != nil { // shown at the top, like a folder that is kept elsewhere
+			_, sub, _ := files.FdSvc.ListFolder(own, core.PrivateName, "", 1, true)
+			list = append([]files.FileView{{Name: core.PrivateName, Path: core.PrivateName, Kind: "dir", Mount: core.PrivateName, Subdirs: sub > 0}}, list...)
+			total++
+		}
+	}
 	if s.Site == core.SiteFiles { // which node changed a file is the cluster's business
 		for i := range list {
 			list[i].By = ""
@@ -84,5 +107,6 @@ func (w *WebServer) handleFilesList(rw http.ResponseWriter, r *http.Request, s *
 	if list == nil {
 		list = []files.FileView{}
 	}
-	core.WriteJSON(rw, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"entries": list, "total": total, "truncated": total > len(list)}})
+	data := map[string]any{"entries": list, "total": total, "truncated": total > len(list)}
+	core.WriteJSON(rw, http.StatusOK, map[string]any{"ok": true, "data": data})
 }

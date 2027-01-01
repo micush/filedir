@@ -1,5 +1,38 @@
 # Changelog
 
+## [v178] - 2027-01-01 — a private folder for everyone, with a size limit
+
+### Added
+- Every account that can change files has a folder called `private`, made at first sign-in, that only its owner can
+  open: on the files site, WebDAV and the sync API. Administrators, MCP and public links cannot reach it. Read-only
+  accounts have none. The owner has a trash for it, on the files site too.
+- Private folders are on by default, and can be switched off for everybody on the new page **Configure ▸ Private
+  folders**. Off, they cannot be reached and their files stay.
+- A size limit, 10 GB by default, on the same page. Changing the default changes
+  everyone who has no limit of their own. Past the limit nothing new is taken and nothing is deleted.
+- Private folders are copied between the nodes. They are kept in `<root folder path>.private/`, or in the **Base
+  folder** set on that page; changing it moves them, without deleting anything.
+
+### Changed
+- `private` is reserved as a top-level name in the shared files, in any capitals. **An existing top-level folder of
+  that name is renamed to `private-shared` at upgrade**, with its files.
+- Upgrade every node before people use their private folders.
+
+### Verified
+- Tests: an administrator and a read-only account asking for another person's folder through the files API, search,
+  the admin GUI, the sync API and WebDAV get nothing; no public link; the limit over the sync API and WebDAV; the
+  folder reaching a second node; the old `private` folder moved aside; switched off, nobody
+  reaches them, a sync client keeps its local files, and the files are back when switched on; the base folder changed
+  and changed back; a move to another disk (stood in for by a failing rename).
+- The limits page and the files page drawn in Chrome against a test server; a typed limit is saved.
+
+### Not verified
+- A real cluster, Active Directory or single sign-on accounts with private folders.
+- FileDirector Sync is unchanged: it lists `private` like any folder, to be picked by hand. Syncing it to
+  `$HOME/private` by itself comes in the next release.
+- Not built: deleting, from the GUI, the folder of a removed account. A new account of the same name and kind
+  gets that folder.
+
 ## [v177] - 2027-01-01 — single sign-on accounts in FileDirector Sync; a name with @ is single sign-on only
 
 ### Added

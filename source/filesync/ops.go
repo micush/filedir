@@ -86,6 +86,9 @@ func (f *Folder) Mkdir(name string) error {
 	if err != nil {
 		return err
 	}
+	if err := f.reserved(name); err != nil {
+		return err
+	}
 	if st, err := os.Lstat(p); err == nil {
 		if st.IsDir() {
 			return nil
@@ -115,6 +118,9 @@ func (f *Folder) writeFile(name string, r io.Reader, size int64) (int64, error) 
 }
 
 func (f *Folder) writeAt(name, p string, r io.Reader, size int64) (int64, error) {
+	if err := f.reserved(name); err != nil {
+		return 0, err
+	}
 	if st, err := os.Lstat(p); err == nil && st.IsDir() {
 		return 0, ErrIsDir
 	}
@@ -138,6 +144,9 @@ func (f *Folder) writeAt(name, p string, r io.Reader, size int64) (int64, error)
 	if f.cfg.MaxFileSize > 0 {
 		src = io.LimitReader(src, f.cfg.MaxFileSize+1)
 	}
+	if q := f.Quota(); q > 0 {
+		src = io.LimitReader(src, q+1) // no temporary file larger than the folder may be
+	}
 	var n int64
 	var blocks []Block
 	if size >= 0 {
@@ -157,7 +166,7 @@ func (f *Folder) writeAt(name, p string, r io.Reader, size int64) (int64, error)
 	if err != nil {
 		return 0, err
 	}
-	return n, f.install(name, p, tmp, n, blocks, size >= 0)
+	return n, f.underQuota(name, n, func() error { return f.install(name, p, tmp, n, blocks, size >= 0) })
 }
 
 // install puts a finished temporary file in place of name: what was there is kept in the trash, and the file is recorded in the index when
@@ -283,6 +292,9 @@ func (f *Folder) resumeFinish(name, id string, size int64, base *string, want st
 	if err != nil {
 		return 0, "", err
 	}
+	if err := f.reserved(name); err != nil {
+		return 0, "", err
+	}
 	if st, err := os.Lstat(p); err == nil && st.IsDir() {
 		return 0, "", ErrIsDir
 	}
@@ -311,14 +323,16 @@ func (f *Folder) resumeFinish(name, id string, size int64, base *string, want st
 		sf.Close()
 	}
 	if base == nil {
-		return n, "", f.install(name, p, tmp, n, blocks, true)
+		return n, "", f.underQuota(name, n, func() error { return f.install(name, p, tmp, n, blocks, true) })
 	}
 	rev := Rev(n, blocks)
 	if want != "" && rev != want {
 		os.Remove(tmp)
 		return 0, "", fmt.Errorf("%w: what arrived is not what was announced", ErrBadInfo)
 	}
-	cur, err := f.ifRev(name, *base, func() error { return f.installLocked(name, p, tmp, n, blocks, true) })
+	cur, err := f.ifRev(name, *base, func() error {
+		return f.underQuota(name, n, func() error { return f.installLocked(name, p, tmp, n, blocks, true) })
+	})
 	if errors.Is(err, ErrStale) && cur == rev {
 		os.Remove(tmp)
 		return n, rev, nil
@@ -464,6 +478,9 @@ func (f *Folder) Rename(from, to string) error {
 	}
 	b, err := f.resolve(to)
 	if err != nil {
+		return err
+	}
+	if err := f.reserved(to); err != nil {
 		return err
 	}
 	if _, err := os.Lstat(a); err != nil {

@@ -20,12 +20,16 @@ import (
 	"filedir/internal/files"
 )
 
-func (w *WebServer) fdFolderOf(rw http.ResponseWriter, id string) *files.FdFolder {
+// fdFolderOf is the folder a request names; own is the key of the private folder of whoever asks ("": none).
+func (w *WebServer) fdFolderOf(rw http.ResponseWriter, id, own string) *files.FdFolder {
 	if files.FdSvc == nil {
 		core.WriteJSON(rw, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "file sync is not running"})
 		return nil
 	}
 	f := files.FdSvc.Get(id)
+	if id == core.PrivateName {
+		f = ownFolder(own)
+	}
 	if f == nil || f.F == nil {
 		core.WriteJSON(rw, http.StatusNotFound, map[string]any{"ok": false, "error": "no such folder on this node"})
 		return nil
@@ -35,7 +39,7 @@ func (w *WebServer) fdFolderOf(rw http.ResponseWriter, id string) *files.FdFolde
 
 func (w *WebServer) handleFilesDownload(rw http.ResponseWriter, r *http.Request, s *core.Session) {
 	q := r.URL.Query()
-	f := w.fdFolderOf(rw, q.Get("folder"))
+	f := w.fdFolderOf(rw, q.Get("folder"), sessionPrivate(s))
 	if f == nil {
 		return
 	}
@@ -57,7 +61,7 @@ func (w *WebServer) handleFilesDownload(rw http.ResponseWriter, r *http.Request,
 // whole folder).  It is a GET so the browser can save it as it arrives, which a fetch into memory could not do for a large folder.
 func (w *WebServer) handleFilesZip(rw http.ResponseWriter, r *http.Request, s *core.Session) {
 	q := r.URL.Query()
-	f := w.fdFolderOf(rw, q.Get("folder"))
+	f := w.fdFolderOf(rw, q.Get("folder"), sessionPrivate(s))
 	if f == nil {
 		return
 	}
@@ -65,17 +69,21 @@ func (w *WebServer) handleFilesZip(rw http.ResponseWriter, r *http.Request, s *c
 	if len(names) == 0 {
 		names = []string{""}
 	}
+	name := f.Cfg.ID
+	if strings.HasPrefix(name, "~") {
+		name = core.PrivateName
+	}
 	out := "download"
 	switch {
 	case len(names) == 1 && names[0] == "":
-		out = f.Cfg.ID
+		out = name
 		if out == core.FdRootID {
 			out = "root"
 		}
 	case len(names) == 1:
 		out = path.Base(names[0])
 	default:
-		out = strings.Trim(f.Cfg.ID, "/") + "-selection"
+		out = strings.Trim(name, "/") + "-selection"
 		if f.Cfg.ID == core.FdRootID {
 			out = "root-selection"
 		}
@@ -97,7 +105,7 @@ func (w *WebServer) handleFilesZip(rw http.ResponseWriter, r *http.Request, s *c
 	h.Set("Content-Type", "application/zip")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(out+".zip"))
-	st, err := f.F.WriteZip(files.FdDownloadTo(rw, r), names, f.Cfg.ID)
+	st, err := f.F.WriteZip(files.FdDownloadTo(rw, r), names, name)
 	if err != nil {
 		core.Warnf("files: %s: zip for %s stopped: %v", f.Cfg.ID, s.User, err) // the status line is sent: all that is left is to cut the stream
 		panic(http.ErrAbortHandler)
@@ -108,7 +116,7 @@ func (w *WebServer) handleFilesZip(rw http.ResponseWriter, r *http.Request, s *c
 // handleFilesText returns a small text file for the editor.
 func (w *WebServer) handleFilesText(rw http.ResponseWriter, r *http.Request, s *core.Session) {
 	q := r.URL.Query()
-	f := w.fdFolderOf(rw, q.Get("folder"))
+	f := w.fdFolderOf(rw, q.Get("folder"), sessionPrivate(s))
 	if f == nil {
 		return
 	}
@@ -140,7 +148,7 @@ func (w *WebServer) handleFilesUpload(rw http.ResponseWriter, r *http.Request, s
 	if clientsRefused(rw, s, r.URL.Query().Get("path")) {
 		return
 	}
-	f := w.fdFolderOf(rw, q.Get("folder"))
+	f := w.fdFolderOf(rw, q.Get("folder"), sessionPrivate(s))
 	if f == nil {
 		return
 	}
@@ -172,7 +180,7 @@ func (w *WebServer) handleFilesUploadBegin(rw http.ResponseWriter, r *http.Reque
 	if clientsRefused(rw, s, in.Path) {
 		return
 	}
-	f := w.fdFolderOf(rw, in.Folder)
+	f := w.fdFolderOf(rw, in.Folder, sessionPrivate(s))
 	if f == nil {
 		return
 	}
@@ -180,11 +188,11 @@ func (w *WebServer) handleFilesUploadBegin(rw http.ResponseWriter, r *http.Reque
 		core.WriteJSON(rw, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"skipped": true}})
 		return
 	}
-	if err := f.F.CheckRoom(in.Size); err != nil {
+	if err := f.F.CheckRoomFor(in.Path, in.Size); err != nil {
 		files.FdFail(rw, err)
 		return
 	}
-	key := s.User + "|" + in.Folder + "|" + in.Path + "|" + strconv.FormatInt(in.Size, 10)
+	key := s.User + "|" + f.Cfg.ID + "|" + in.Path + "|" + strconv.FormatInt(in.Size, 10)
 	files.FdUpMu.Lock()
 	files.FdUpExpire()
 	u := files.FdUps[files.FdUpKey[key]]
@@ -223,7 +231,7 @@ func (w *WebServer) fdUploadOf(rw http.ResponseWriter, id string, s *core.Sessio
 	if clientsRefused(rw, s, u.Path) {
 		return nil, nil
 	}
-	f := w.fdFolderOf(rw, u.Folder)
+	f := w.fdFolderOf(rw, u.Folder, sessionPrivate(s))
 	if f == nil {
 		return nil, nil
 	}
@@ -299,7 +307,7 @@ func (w *WebServer) handleFilesMkdir(rw http.ResponseWriter, r *http.Request, s 
 	if clientsRefused(rw, s, in.Path) {
 		return
 	}
-	f := w.fdFolderOf(rw, in.Folder)
+	f := w.fdFolderOf(rw, in.Folder, sessionPrivate(s))
 	if f == nil {
 		return
 	}
@@ -325,7 +333,7 @@ func (w *WebServer) handleFilesRename(rw http.ResponseWriter, r *http.Request, s
 	if clientsRefused(rw, s, in.From, in.To) {
 		return
 	}
-	f := w.fdFolderOf(rw, in.Folder)
+	f := w.fdFolderOf(rw, in.Folder, sessionPrivate(s))
 	if f == nil {
 		return
 	}
@@ -350,7 +358,7 @@ func (w *WebServer) handleFilesDelete(rw http.ResponseWriter, r *http.Request, s
 	if clientsRefused(rw, s, in.Path) {
 		return
 	}
-	f := w.fdFolderOf(rw, in.Folder)
+	f := w.fdFolderOf(rw, in.Folder, sessionPrivate(s))
 	if f == nil {
 		return
 	}
@@ -381,11 +389,11 @@ func (w *WebServer) handleFilesCopy(rw http.ResponseWriter, r *http.Request, s *
 	if clientsRefused(rw, s, in.To) || in.Move && clientsRefused(rw, s, in.Path) {
 		return
 	}
-	src, dst := w.fdFolderOf(rw, in.Folder), (*files.FdFolder)(nil)
+	src, dst := w.fdFolderOf(rw, in.Folder, sessionPrivate(s)), (*files.FdFolder)(nil)
 	if src == nil {
 		return
 	}
-	if dst = w.fdFolderOf(rw, in.ToFolder); dst == nil {
+	if dst = w.fdFolderOf(rw, in.ToFolder, sessionPrivate(s)); dst == nil {
 		return
 	}
 	from, to := strings.Trim(path.Clean("/"+in.Path), "/"), strings.Trim(path.Clean("/"+in.To), "/")
@@ -421,7 +429,7 @@ func (w *WebServer) handleFilesCopy(rw http.ResponseWriter, r *http.Request, s *
 	}
 	if in.Async && !(in.Move && src == dst) { // the copy goes on in the background, and the page asks how far it is
 		a, b := files.DavTarget{F: src, Id: src.Cfg.ID, Rel: from}, files.DavTarget{F: dst, Id: dst.Cfg.ID, Rel: to}
-		job := &files.FdCopyJob{Id: RandToken(), User: s.User, Dest: to, Total: files.DavTreeSize(a), State: "running"}
+		job := &files.FdCopyJob{Id: RandToken(), User: jobOwner(s), Dest: to, Total: files.DavTreeSize(a), State: "running"}
 		var ctx context.Context
 		ctx, job.Cancel = context.WithCancel(context.Background())
 		files.FdCopyMu.Lock()
@@ -498,7 +506,7 @@ func (w *WebServer) handleFilesCopy(rw http.ResponseWriter, r *http.Request, s *
 
 // handleFilesSize adds up what is under a folder (or all of a synced folder when the path is empty), from the index: no reading of the disk.
 func (w *WebServer) handleFilesSize(rw http.ResponseWriter, r *http.Request, s *core.Session) {
-	f := w.fdFolderOf(rw, r.URL.Query().Get("folder"))
+	f := w.fdFolderOf(rw, r.URL.Query().Get("folder"), sessionPrivate(s))
 	if f == nil {
 		return
 	}
@@ -528,7 +536,7 @@ func (w *WebServer) handleFilesCopyStatus(rw http.ResponseWriter, r *http.Reques
 	files.FdCopyMu.Lock()
 	j := files.FdCopyJobs[r.URL.Query().Get("id")]
 	files.FdCopyMu.Unlock()
-	if j == nil || j.User != s.User {
+	if j == nil || j.User != jobOwner(s) {
 		core.JsonError(rw, http.StatusNotFound, "no such copy on this node")
 		return
 	}
@@ -545,7 +553,7 @@ func (w *WebServer) handleFilesCopyCancel(rw http.ResponseWriter, r *http.Reques
 	files.FdCopyMu.Lock()
 	j := files.FdCopyJobs[in.ID]
 	files.FdCopyMu.Unlock()
-	if j == nil || j.User != s.User {
+	if j == nil || j.User != jobOwner(s) {
 		core.JsonError(rw, http.StatusNotFound, "no such copy on this node")
 		return
 	}
@@ -555,7 +563,10 @@ func (w *WebServer) handleFilesCopyCancel(rw http.ResponseWriter, r *http.Reques
 
 // handleFilesTrash says what the trash of a folder holds on this node.
 func (w *WebServer) HandleFilesTrash(rw http.ResponseWriter, r *http.Request, s *core.Session) {
-	f := w.fdFolderOf(rw, r.URL.Query().Get("folder"))
+	if trashRefused(rw, s, r.URL.Query().Get("folder")) {
+		return
+	}
+	f := w.fdFolderOf(rw, r.URL.Query().Get("folder"), sessionPrivate(s))
 	if f == nil {
 		return
 	}
@@ -570,7 +581,10 @@ func (w *WebServer) HandleFilesTrashEmpty(rw http.ResponseWriter, r *http.Reques
 		core.JsonError(rw, http.StatusBadRequest, "bad request")
 		return
 	}
-	f := w.fdFolderOf(rw, in.Folder)
+	if trashRefused(rw, s, in.Folder) {
+		return
+	}
+	f := w.fdFolderOf(rw, in.Folder, sessionPrivate(s))
 	if f == nil {
 		return
 	}
@@ -586,7 +600,10 @@ func (w *WebServer) HandleFilesTrashEmpty(rw http.ResponseWriter, r *http.Reques
 
 // handleFilesTrashList lists one level of the trash of a folder on this node, like a folder's listing.
 func (w *WebServer) handleFilesTrashList(rw http.ResponseWriter, r *http.Request, s *core.Session) {
-	f := w.fdFolderOf(rw, r.URL.Query().Get("folder"))
+	if trashRefused(rw, s, r.URL.Query().Get("folder")) {
+		return
+	}
+	f := w.fdFolderOf(rw, r.URL.Query().Get("folder"), sessionPrivate(s))
 	if f == nil {
 		return
 	}
@@ -608,7 +625,10 @@ func (w *WebServer) handleFilesTrashRestore(rw http.ResponseWriter, r *http.Requ
 		core.JsonError(rw, http.StatusBadRequest, "bad request")
 		return
 	}
-	f := w.fdFolderOf(rw, in.Folder)
+	if trashRefused(rw, s, in.Folder) {
+		return
+	}
+	f := w.fdFolderOf(rw, in.Folder, sessionPrivate(s))
 	if f == nil {
 		return
 	}
@@ -630,7 +650,10 @@ func (w *WebServer) handleFilesTrashDelete(rw http.ResponseWriter, r *http.Reque
 		core.JsonError(rw, http.StatusBadRequest, "bad request")
 		return
 	}
-	f := w.fdFolderOf(rw, in.Folder)
+	if trashRefused(rw, s, in.Folder) {
+		return
+	}
+	f := w.fdFolderOf(rw, in.Folder, sessionPrivate(s))
 	if f == nil {
 		return
 	}

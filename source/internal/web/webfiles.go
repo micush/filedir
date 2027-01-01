@@ -132,6 +132,11 @@ func (w *WebServer) FilesSiteHandler() http.Handler {
 	mux.Handle("POST /api/files/copy/cancel", authed(w.handleFilesCopyCancel))
 	mux.Handle("POST /api/files/rename", authed(w.handleFilesRename))
 	mux.Handle("POST /api/files/delete", authed(w.handleFilesDelete))
+	// the trash of one's own private folder (trashRefused keeps the shared one to the management GUI)
+	mux.Handle("GET /api/files/trash/list", authed(w.handleFilesTrashList))
+	mux.Handle("POST /api/files/trash/restore", authed(w.handleFilesTrashRestore))
+	mux.Handle("POST /api/files/trash/delete", authed(w.handleFilesTrashDelete))
+	mux.Handle("POST /api/files/trash/empty", authed(w.HandleFilesTrashEmpty))
 	w.syncRoutes(mux, on)
 	return secure(mux)
 }
@@ -167,10 +172,14 @@ func (w *WebServer) handleFilesStatusSite(rw http.ResponseWriter, r *http.Reques
 		Bytes     int64  `json:"bytes"`
 		Conflicts int    `json:"conflicts"`
 		Scanned   int64  `json:"scanned,omitempty"`
+		Limit     int64  `json:"limit,omitempty"`
 	}
 	list := []folder{}
 	for _, f := range files.FdSvc.Status().Folders {
-		list = append(list, folder{f.ID, f.Files, f.Dirs, f.Bytes, f.Conflict, f.Scanned})
+		list = append(list, folder{f.ID, f.Files, f.Dirs, f.Bytes, f.Conflict, f.Scanned, 0})
+	}
+	if st, limit, ok := ownStatus(s); ok {
+		list = append(list, folder{st.ID, st.Files, st.Dirs, st.Bytes, st.Conflict, st.Scanned, limit})
 	}
 	core.WriteJSON(rw, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"nodes": []map[string]any{{"folders": list}}, "link_host": filesLinkHost(w.Status.Sup().Config())}})
 }

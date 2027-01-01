@@ -417,6 +417,7 @@ func (w *WebServer) Handler() http.Handler {
 	mux.HandleFunc("GET /api/gateways", w.authed(w.handleGateways))
 	mux.HandleFunc("GET /api/neighbors", w.authed(w.handleNeighbors))
 	mux.HandleFunc("GET /api/files/status", w.authed(w.handleFilesStatus))
+	mux.HandleFunc("GET /api/private", w.authed(w.handlePrivateList))
 	mux.HandleFunc("GET /api/files/list", w.authed(w.handleFilesList))
 	mux.HandleFunc("GET /api/files/search", w.authed(w.handleFilesSearch))
 	mux.HandleFunc("GET /api/files/download", w.authed(w.handleFilesDownload))

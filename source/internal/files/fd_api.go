@@ -198,8 +198,12 @@ func dirsWithDirs(f *FdFolder) map[string]bool {
 
 // List returns the entries directly under a path of a folder, folders first.  It answers from this node's index.
 func (s *FdService) List(folder, dir string, limit int, dirsOnly ...bool) ([]FileView, int, bool) {
+	return s.ListFolder(s.Get(folder), folder, dir, limit, dirsOnly...)
+}
+
+// ListFolder is List of the folder f, which folder names.
+func (s *FdService) ListFolder(f *FdFolder, folder, dir string, limit int, dirsOnly ...bool) ([]FileView, int, bool) {
 	onlyDirs := len(dirsOnly) > 0 && dirsOnly[0]
-	f := s.Get(folder)
 	if f == nil || f.F == nil {
 		return nil, 0, false
 	}
@@ -277,6 +281,11 @@ type FileHit struct {
 // matched, out holds at most limit of them.  With a scope (a folder id, and a path in it) only that folder is searched, and only what is
 // under that path, and the words are matched against the part of the path below it.
 func (s *FdService) Search(q string, limit int, scope ...string) (out []FileHit, total int) {
+	return s.SearchWith(nil, q, limit, scope...)
+}
+
+// SearchWith is Search that also looks in own, the private folder of whoever asks (nil: none), under the name "private".
+func (s *FdService) SearchWith(own *FdFolder, q string, limit int, scope ...string) (out []FileHit, total int) {
 	words := strings.Fields(strings.ToLower(q))
 	if len(words) == 0 {
 		return nil, 0
@@ -290,8 +299,16 @@ func (s *FdService) Search(q string, limit int, scope ...string) (out []FileHit,
 			}
 		}
 	}
-	for _, f := range s.list() {
-		if f.F == nil || only != "" && f.Cfg.ID != only {
+	folders := s.list()
+	if own != nil {
+		folders = append(folders, own)
+	}
+	for _, f := range folders {
+		id := f.Cfg.ID
+		if f == own {
+			id = core.PrivateName
+		}
+		if f.F == nil || only != "" && id != only {
 			continue
 		}
 		var part []FileHit
@@ -322,7 +339,7 @@ func (s *FdService) Search(q string, limit int, scope ...string) (out []FileHit,
 			if e.ModNs != 0 {
 				v.Mod = e.ModNs / 1e9
 			}
-			part = append(part, FileHit{v, f.Cfg.ID})
+			part = append(part, FileHit{v, id})
 		}
 		sort.Slice(part, func(i, j int) bool { return strings.ToLower(part[i].Path) < strings.ToLower(part[j].Path) })
 		total += len(part)
@@ -350,6 +367,8 @@ func FdErrText(err error) string {
 		return "that is a folder"
 	case errors.Is(err, filesync.ErrExists):
 		return "that name is already there"
+	case errors.Is(err, filesync.ErrQuota):
+		return "your private folder is full"
 	case errors.Is(err, filesync.ErrTooBig):
 		return "the file is larger than this folder allows"
 	case errors.Is(err, filesync.ErrBadOffset):

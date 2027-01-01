@@ -304,7 +304,14 @@ func (f *Folder) restoreOne(when, name string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	return os.Rename(src, dst)
+	if err := f.reserved(dstName); err != nil {
+		return err
+	}
+	st, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	return f.underQuota(dstName, st.Size(), func() error { return os.Rename(src, dst) })
 }
 
 // pruneTrash removes the empty folders left at p and above it, up to and including the when folder.

@@ -33,6 +33,8 @@ func FdFail(rw http.ResponseWriter, err error) {
 		code, msg = http.StatusConflict, "that is a folder"
 	case errors.Is(err, filesync.ErrTooBig):
 		code, msg = http.StatusRequestEntityTooLarge, "the file is larger than this folder allows"
+	case errors.Is(err, filesync.ErrQuota):
+		code, msg = http.StatusInsufficientStorage, "your private folder is full"
 	case errors.Is(err, filesync.ErrNoMarker):
 		code, msg = http.StatusServiceUnavailable, "the folder is not there (is its disk mounted?)"
 	case errors.Is(err, filesync.ErrDiskFull):

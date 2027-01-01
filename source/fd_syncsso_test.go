@@ -99,7 +99,7 @@ func TestSyncSSO(t *testing.T) {
 	if err != nil || name != "alice@example.com" || ro {
 		t.Fatal(name, ro, err, last)
 	}
-	if list, _, err := c.Folders(ctx); err != nil || len(list) != 1 {
+	if list, _, err := c.Folders(ctx); err != nil || len(list) != 2 || list[1].ID != "private" {
 		t.Fatal(list, err)
 	}
 	// the code is no use without the secret the client kept
