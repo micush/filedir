@@ -112,7 +112,8 @@ type Client struct {
 	onToken func(string) // told when the server hands out a fresh token
 	recheck time.Duration
 
-	hc     *http.Client
+	link   *link         // the connection
+	answer time.Duration // how long a question that is answered at once may take
 	sleep  func(context.Context, time.Duration) error
 	tries  int
 	stall  time.Duration // a transfer with nothing moving for this long is broken off
@@ -131,12 +132,8 @@ type Client struct {
 
 // NewClient makes a client for server; token may be empty until SignIn.
 func NewClient(server, token string, opt TLSOptions, onToken func(string)) *Client {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.TLSClientConfig = opt.config()
-	tr.ResponseHeaderTimeout = 2 * time.Minute
-	tr.MaxIdleConnsPerHost = MostParallel // files side by side keep their connections
 	return &Client{Server: strings.TrimRight(server, "/"), token: token, onToken: onToken,
-		hc:    &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		link: newLink(strings.TrimRight(server, "/"), opt), answer: 30 * time.Second,
 		tries: 6, stall: time.Minute, chunk: 8 << 20, put: 1 << 20,
 		sleep: func(ctx context.Context, d time.Duration) error {
 			select {
@@ -182,8 +179,13 @@ func (s stallReader) Read(p []byte) (int, error) {
 
 // send makes one request.  The caller closes the body, which also ends the stall watch.
 func (c *Client) send(ctx context.Context, method, path string, body []byte, hdr map[string]string) (*http.Response, io.ReadCloser, error) {
+	outer := ctx
 	ctx, cancel := context.WithCancel(ctx)
-	timer := time.AfterFunc(sending, cancel)
+	wait := sending
+	if method == "GET" && (strings.HasPrefix(path, "/api/sync/changes?") || path == "/api/sync/folders") {
+		wait = c.answer // answered at once: a connection that says nothing is dead
+	}
+	timer := time.AfterFunc(wait, cancel)
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -210,10 +212,17 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte, hdr
 		}
 		req.Body, _ = req.GetBody() // the length is already set, from the reader it replaces
 	}
-	res, err := c.hc.Do(req)
+	hc := c.link.get()
+	lost := func() {
+		if outer.Err() == nil {
+			c.link.drop(hc) // the next try is made on a new connection
+		}
+	}
+	res, err := hc.Do(req)
 	if err != nil {
 		timer.Stop()
 		cancel()
+		lost()
 		return nil, nil, err
 	}
 	if t := res.Header.Get("X-Filedir-Token"); t != "" {
@@ -223,7 +232,7 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte, hdr
 	return res, struct {
 		io.Reader
 		io.Closer
-	}{stallReader{res.Body, timer, c.stall}, closer(func() error { timer.Stop(); err := res.Body.Close(); cancel(); return err })}, nil
+	}{failing{stallReader{res.Body, timer, c.stall}, lost}, closer(func() error { timer.Stop(); err := res.Body.Close(); cancel(); return err })}, nil
 }
 
 type closer func() error

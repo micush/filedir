@@ -141,7 +141,7 @@ func (a *app) loop() {
 		}
 		go a.lookForUpdate(false)
 		a.pass(asked)
-		t.Reset(every)
+		t.Reset(engine.Spread(every)) // not all clients at once
 	}
 }
 

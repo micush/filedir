@@ -38,6 +38,8 @@ type Config struct {
 	down    Limiter
 	plain   atomic.Bool // NoCompress, as the clients see it
 
+	kept *link // the connection, from one pass to the next
+
 	heard, heardFrom string // the release the server last said it is, and which server that was
 }
 
@@ -232,6 +234,15 @@ func (c *Config) Client() *Client {
 		c.mu.Unlock()
 		c.Save()
 	})
+	c.mu.Lock()
+	if c.kept == nil || c.kept.server != cl.Server || c.kept.opt != opt {
+		if c.kept != nil {
+			c.kept.drop(c.kept.get())
+		}
+		c.kept = cl.link
+	}
+	cl.link = c.kept
+	c.mu.Unlock()
 	cl.up, cl.down = &c.up, &c.down
 	cl.plain = &c.plain
 	cl.answered = func(v string) {

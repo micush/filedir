@@ -202,7 +202,7 @@ func run(ctx context.Context, args []string) error {
 			select {
 			case <-ctx.Done():
 				return nil
-			case <-time.After(max(*every, 5*time.Second)):
+			case <-time.After(engine.Spread(max(*every, 5*time.Second))):
 			}
 		}
 	}

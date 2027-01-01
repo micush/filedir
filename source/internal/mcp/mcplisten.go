@@ -191,6 +191,7 @@ func (m *McpListeners) listen(a netip.Addr) (*mcpListener, error) {
 		MaxHeaderBytes:    16 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0),
 	}
+	web.TuneHTTP2(srv) // sync clients upload through here
 	go func() {
 		if err := srv.ServeTLS(ln, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			core.Errorf("mcp: listener on %s stopped: %v", ln.Addr(), err)

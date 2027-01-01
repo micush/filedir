@@ -1,5 +1,27 @@
 # Changelog
 
+## [v170] - 2027-01-01 — Sync clients: kept connections, spread checks; upload window on port 443
+
+### Changed
+- A sync client keeps its connection from one pass to the next instead of making a new one each time. A connection that
+  stops answering is given up: after 30 seconds for the "what changed?" question, and at once after a computer slept.
+- The wait between passes is random between 24 and 36 seconds (the command-line client: its --every, a fifth either
+  way), so that many clients do not ask at the same moment.
+
+### Fixed
+- Server: v166's larger HTTP/2 upload window was set on the admin listener only, not on the one that serves the files
+  site and sync clients (port 443). Uploads there were still held to about 1 MiB per round trip. Needs the server
+  updated.
+
+### Verified
+- TestConnectionKept (one connection for five passes; a silently dead one and a long sleep get a new one), TestSpread,
+  TestFilesListenerWindow.
+- gofmt, vet, race tests (without filesync/blake3 on arm64), CGO-free tests, the cross-builds, the legacy builds.
+
+### Not verified
+- The port 443 upload speed over a real or simulated slow link.
+- A load test with many clients; sleep and wake on a real computer.
+
 ## [v169] - 2026-12-31 — Sync clients update themselves from /FileDirector_Clients
 
 ### Added
