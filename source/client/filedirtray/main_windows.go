@@ -36,6 +36,9 @@ func main() {
 		alert(err.Error())
 		os.Exit(1)
 	}
+	if restart != nil { // everything this one held has been let go
+		restart()
+	}
 }
 
 // claim takes the name only one running program holds; ok false: another has it.
@@ -93,6 +96,9 @@ func run(args []string) error {
 	}
 	switch fs.Arg(0) {
 	case "":
+	case "version":
+		fmt.Println(engine.Version)
+		return nil
 	case "install":
 		return install()
 	case "uninstall":

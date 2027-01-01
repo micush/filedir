@@ -75,6 +75,11 @@ func (w *WebServer) handleFilesFetch(rw http.ResponseWriter, r *http.Request, s 
 		return
 	}
 	dest := path.Join(in.Dir, name)
+	if clientsRefused(rw, s, dest) {
+		res.Body.Close()
+		cancel()
+		return
+	}
 	job := &files.FdFetchJob{Id: RandToken(), User: s.User, Dest: dest, Host: u.Host, Total: res.ContentLength, State: "running", Cancel: cancel}
 	files.FdFetchMu.Lock()
 	files.FdFetchJobs[job.Id] = job

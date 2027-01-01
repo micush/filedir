@@ -2,7 +2,7 @@
 
 package main
 
-// The window: four tabs.  It is drawn anew for every click and key by client/window.  Everything that may take a
+// The window: five tabs.  It is drawn anew for every click and key by client/window.  Everything that may take a
 // while (the network, a pass that has to end first) runs beside it and writes its outcome back under view.mu.
 
 import (
@@ -26,6 +26,7 @@ const (
 	tabFolders
 	tabAccount
 	tabSettings
+	tabAbout
 )
 
 type view struct {
@@ -111,13 +112,16 @@ func (v *view) frame(u *window.UI) {
 	}
 	u.Text(72, 40, u.Fit(who, u.W-92, 13, false, false), 13, false, u.T.Dim)
 
-	v.tab = u.Tabs(66, []string{"Status", "Folders", "Account", "Settings"}, v.tab)
+	v.tab = u.Tabs(66, []string{"Status", "Folders", "Account", "Settings", "About"}, v.tab)
 	if v.tab != v.shown {
 		v.shown, v.confirm, v.problem = v.tab, "", ""
 		u.Focus("")
 		u.ScrollTop("page")
 		if v.add != nil {
 			v.add.browsing = false
+		}
+		if v.tab == tabAbout && in {
+			v.askVersion()
 		}
 	}
 	y, end := u.Scroll("page", window.Rect{X: 0, Y: 103, W: u.W, H: u.H - 103})
@@ -132,6 +136,8 @@ func (v *view) frame(u *window.UI) {
 		y = v.accountTab(u, y, w)
 	case tabSettings:
 		y = v.settingsTab(u, y, w)
+	case tabAbout:
+		y = v.aboutTab(u, y, w)
 	}
 	end(y + 16)
 }

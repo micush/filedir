@@ -41,6 +41,9 @@ func mcpFilesMkdir(c *mcpCtx) (any, error) {
 	if p == "" {
 		return nil, errors.New("path is required")
 	}
+	if files.InClientsDir(p) {
+		return nil, errors.New(files.ClientsOnly)
+	}
 	if err := f.F.Mkdir(p); err != nil {
 		return nil, errors.New(files.FdErrText(err))
 	}
@@ -57,6 +60,9 @@ func mcpFilesDelete(c *mcpCtx) (any, error) {
 	p := strings.Trim(path.Clean("/"+c.str("path")), "/")
 	if p == "" {
 		return nil, errors.New("path is required (the folder itself cannot be deleted)")
+	}
+	if files.InClientsDir(p) {
+		return nil, errors.New(files.ClientsOnly)
 	}
 	if err := f.F.Delete(p); err != nil {
 		return nil, errors.New(files.FdErrText(err))
@@ -87,6 +93,9 @@ func mcpFilesCopyMove(c *mcpCtx, move bool) (any, error) {
 	}
 	if src == dst && (strings.HasPrefix(to, from+"/") || (to == from && (move || !unique))) {
 		return nil, errors.New("that cannot be put into itself")
+	}
+	if files.InClientsDir(to) || move && files.InClientsDir(from) {
+		return nil, errors.New(files.ClientsOnly)
 	}
 	if _, err := src.F.Stat(from); err != nil {
 		return nil, errors.New(files.FdErrText(err))
@@ -166,6 +175,9 @@ func mcpFilesTrashRestore(c *mcpCtx) (any, error) {
 	when, name := c.str("when"), c.str("name")
 	if when == "" || name == "" {
 		return nil, errors.New("when and name are required (as files_trash lists them)")
+	}
+	if files.InClientsDir(name) {
+		return nil, errors.New(files.ClientsOnly)
 	}
 	n, err := f.F.RestoreTrash(when, name)
 	if err != nil {
@@ -248,6 +260,9 @@ func mcpFilesWrite(c *mcpCtx) (any, error) {
 		data = b
 	} else {
 		data = []byte(content)
+	}
+	if files.InClientsDir(p) {
+		return nil, errors.New(files.ClientsOnly)
 	}
 	off := int64(c.num("offset", 0))
 	more, _ := c.flag("more")

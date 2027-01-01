@@ -1,5 +1,45 @@
 # Changelog
 
+## [v169] - 2026-12-31 — Sync clients update themselves from /FileDirector_Clients
+
+### Added
+- A sync client offers a newer build of its own kind found in FileDirector_Clients at the top of a synced folder, in
+  its menu and on the About tab. One click downloads it, runs it once to check its version, puts it in place of the
+  old one and restarts. Build names: FileDirectorSync-<version>-<platform> (see README).
+- "filedir-tray version" prints the release.
+
+### Changed
+- Only the admin interface can change FileDirector_Clients: the files site, public upload links, WebDAV, the sync API
+  and MCP answer with a refusal. It can still be read.
+- Sync clients leave FileDirector_Clients out of syncing.
+
+### Verified
+- TestClientsDirAdminOnly (sync, files site, WebDAV refused; admin allowed), TestClientUpdateFound, TestBuildNames,
+  TestUpdateCheckAndSwap.
+- On Linux, on a virtual X display against a test server: a 169 client offered 170, and both from the menu and from the
+  About tab's button downloaded it and restarted as 170.
+- gofmt, vet, race tests (without filesync/blake3 on arm64), CGO-free tests, the cross-builds, the legacy builds.
+
+### Not verified
+- Updating on macOS and on Windows. The Windows client has still never been run.
+- Refusals through MCP, public upload links and "upload from URL" have no test of their own.
+- Server nodes older than 169 let anyone with write access change the folder.
+
+## [v168] - 2026-12-31 — Sync client: About tab
+
+### Added
+- An About tab: the client's release, the server's, the server's address, the operating system, the processor, the Go
+  version it was built with, and where the program runs from. "filedir-sync version" prints the release.
+- The sync API's folders answer carries the server's release; older servers show as "Older than 168".
+
+### Verified
+- TestSyncClientVersion (the client's number is VERSION's; the server's is learned); the About tab and the
+  "Compress transfers" switch seen on a virtual X display.
+- gofmt, vet, race tests (without filesync/blake3 on arm64), CGO-free tests, the cross-builds, the legacy builds.
+
+### Not verified
+- The tab on macOS and on Windows, and how each names its release there.
+
 ## [v167] - 2026-12-31 — Compressed sync transfers
 
 ### Added

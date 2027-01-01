@@ -167,6 +167,15 @@ func (w *WebServer) handleDAV(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "not found", http.StatusNotFound)
 		return
 	}
+	// nothing in the clients' folder is changed over WebDAV; it can be read, and copied from
+	if t.F != nil && files.InClientsDir(t.Rel) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, "PROPFIND", "COPY":
+		default:
+			http.Error(rw, files.ClientsOnly, http.StatusForbidden)
+			return
+		}
+	}
 	aud := &core.Session{User: user}
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
@@ -341,6 +350,10 @@ func (w *WebServer) davMoveCopy(rw http.ResponseWriter, r *http.Request, src fil
 	dst, found := files.DavResolve(du.Path)
 	if !found || dst.F == nil || dst.Top() {
 		http.Error(rw, "that destination is not allowed", http.StatusForbidden)
+		return
+	}
+	if files.InClientsDir(dst.Rel) {
+		http.Error(rw, files.ClientsOnly, http.StatusForbidden)
 		return
 	}
 	// a file that is left out of the sync can be moved within its folder, also onto a synced name (filesync/local.go)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -48,6 +49,11 @@ type app struct {
 	current engine.Progress // the file the pass is on; empty: none
 	trouble string          // what is wrong, shown in the menu
 	told    map[string]bool // said once already
+
+	update        *engine.Update // a newer build on the server; nil: none
+	updating      bool
+	updateProblem string    // why the last update did not work
+	looked        time.Time // when the server was last asked for one
 }
 
 func newApp(ctx context.Context, quit context.CancelFunc, bus session, cfg *engine.Config, dir string) *app {
@@ -67,6 +73,8 @@ func (a *app) status() (state, line string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	switch {
+	case a.updating:
+		return "ok", "Updating…"
 	case !in:
 		return "attention", "Not signed in"
 	case a.paused:
@@ -114,6 +122,7 @@ func (a *app) forget(key string) {
 
 // loop syncs now and then, when something changes here, and when asked.
 func (a *app) loop() {
+	tidy()
 	t := time.NewTimer(0)
 	for {
 		asked := false
@@ -130,6 +139,7 @@ func (a *app) loop() {
 			case <-time.After(2 * time.Second):
 			}
 		}
+		go a.lookForUpdate(false)
 		a.pass(asked)
 		t.Reset(every)
 	}
@@ -276,6 +286,7 @@ const (
 	idSep2
 	idShow
 	idQuit
+	idUpdate
 	idOpen = 1000
 )
 
@@ -286,6 +297,9 @@ func (a *app) menu() []item {
 	pairs, paused, syncing := a.pairs, a.paused, a.syncing
 	a.mu.Unlock()
 	items := []item{{id: idStatus, label: line}, {id: idSep1, sep: true}}
+	if v, busy := a.offered(); v > 0 {
+		items = append(items, item{id: idUpdate, label: "Update to v" + strconv.Itoa(v), enabled: !busy, run: a.installUpdate})
+	}
 	for i, p := range pairs {
 		p := p // Go 1.20 has one p for the whole loop
 		items = append(items, item{id: idOpen + int32(i), label: "Open " + p.Local, enabled: true, run: func() { open(p.Local) }})
@@ -357,6 +371,7 @@ func (a *app) signIn(ctx context.Context, server, user, secret string, opt engin
 	defer a.refresh()
 	defer a.poke()
 	defer resume()
+	a.forgetUpdate()
 	err = a.cfg.Update(func() {
 		if a.cfg.Server != "" && server != a.cfg.Server {
 			for _, p := range a.cfg.Pairs {
@@ -385,6 +400,7 @@ func (a *app) signIn(ctx context.Context, server, user, secret string, opt engin
 }
 
 func (a *app) signOut() error {
+	a.forgetUpdate()
 	resume := a.stopPass()
 	defer a.refresh()
 	defer resume()

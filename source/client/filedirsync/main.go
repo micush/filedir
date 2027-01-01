@@ -26,6 +26,7 @@ const usage = `filedir-sync [--dir DIR] COMMAND
   sync                                                  one pass over every folder
   watch [--every 30s]                                   keep syncing
   logout                                                take the sign-in back
+  version                                               which release this is
 `
 
 func main() {
@@ -48,6 +49,10 @@ func run(ctx context.Context, args []string) error {
 	if top.NArg() == 0 {
 		top.Usage()
 		return errors.New("no command")
+	}
+	if top.Arg(0) == "version" {
+		fmt.Println("filedir-sync " + engine.Version)
+		return nil
 	}
 	cfg, err := engine.LoadConfig(*dir)
 	if err != nil {

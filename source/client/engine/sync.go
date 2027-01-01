@@ -221,6 +221,14 @@ func badName(name string) string {
 
 // leftOut says a name is not synced: the server's ignore patterns, and what programs and systems leave lying about.
 func (s *Syncer) leftOut(name string, dir bool) bool {
+	// the builds that clients update from: fetched when wanted, and not to be changed from here
+	top := name
+	if s.Pair.Sub != "" {
+		top = s.Pair.Sub + "/" + name
+	}
+	if first, _, _ := strings.Cut(top, "/"); strings.EqualFold(first, ClientsDir) {
+		return true
+	}
 	parts := strings.Split(name, "/")
 	for i := range parts {
 		isDir := dir || i < len(parts)-1

@@ -137,6 +137,9 @@ func (w *WebServer) handleFilesText(rw http.ResponseWriter, r *http.Request, s *
 // handleFilesUpload takes a file as the raw request body.
 func (w *WebServer) handleFilesUpload(rw http.ResponseWriter, r *http.Request, s *core.Session) {
 	q := r.URL.Query()
+	if clientsRefused(rw, s, r.URL.Query().Get("path")) {
+		return
+	}
 	f := w.fdFolderOf(rw, q.Get("folder"))
 	if f == nil {
 		return
@@ -164,6 +167,9 @@ func (w *WebServer) handleFilesUploadBegin(rw http.ResponseWriter, r *http.Reque
 	}
 	if json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in) != nil || in.Size < 0 || in.Path == "" {
 		core.JsonError(rw, http.StatusBadRequest, "bad request")
+		return
+	}
+	if clientsRefused(rw, s, in.Path) {
 		return
 	}
 	f := w.fdFolderOf(rw, in.Folder)
@@ -212,6 +218,9 @@ func (w *WebServer) fdUploadOf(rw http.ResponseWriter, id string, s *core.Sessio
 	files.FdUpMu.Unlock()
 	if u == nil {
 		core.JsonError(rw, http.StatusNotFound, "no such upload on this node")
+		return nil, nil
+	}
+	if clientsRefused(rw, s, u.Path) {
 		return nil, nil
 	}
 	f := w.fdFolderOf(rw, u.Folder)
@@ -287,6 +296,9 @@ func (w *WebServer) handleFilesMkdir(rw http.ResponseWriter, r *http.Request, s 
 		core.JsonError(rw, http.StatusBadRequest, "bad request")
 		return
 	}
+	if clientsRefused(rw, s, in.Path) {
+		return
+	}
 	f := w.fdFolderOf(rw, in.Folder)
 	if f == nil {
 		return
@@ -310,6 +322,9 @@ func (w *WebServer) handleFilesRename(rw http.ResponseWriter, r *http.Request, s
 		core.JsonError(rw, http.StatusBadRequest, "bad request")
 		return
 	}
+	if clientsRefused(rw, s, in.From, in.To) {
+		return
+	}
 	f := w.fdFolderOf(rw, in.Folder)
 	if f == nil {
 		return
@@ -330,6 +345,9 @@ func (w *WebServer) handleFilesDelete(rw http.ResponseWriter, r *http.Request, s
 	}
 	if json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in) != nil {
 		core.JsonError(rw, http.StatusBadRequest, "bad request")
+		return
+	}
+	if clientsRefused(rw, s, in.Path) {
 		return
 	}
 	f := w.fdFolderOf(rw, in.Folder)
@@ -358,6 +376,9 @@ func (w *WebServer) handleFilesCopy(rw http.ResponseWriter, r *http.Request, s *
 	}
 	if json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in) != nil {
 		core.JsonError(rw, http.StatusBadRequest, "bad request")
+		return
+	}
+	if clientsRefused(rw, s, in.To) || in.Move && clientsRefused(rw, s, in.Path) {
 		return
 	}
 	src, dst := w.fdFolderOf(rw, in.Folder), (*files.FdFolder)(nil)

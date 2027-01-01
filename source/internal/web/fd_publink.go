@@ -88,6 +88,9 @@ func (w *WebServer) handleLinkUpload(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "This link is not valid, or it has expired.", http.StatusNotFound)
 		return
 	}
+	if clientsRefused(rw, nil, l.Path) {
+		return
+	}
 	f := w.fdFolderOf(rw, l.Folder)
 	if f == nil {
 		return

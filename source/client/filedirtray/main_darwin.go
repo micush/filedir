@@ -33,6 +33,9 @@ func main() {
 		alert(err.Error())
 		os.Exit(1)
 	}
+	if restart != nil { // everything this one held has been let go
+		restart()
+	}
 }
 
 // logTo keeps what is written to the error output, a crash included, where it can be read: an app started by a
@@ -87,6 +90,9 @@ func run(args []string) error {
 	}
 	switch fs.Arg(0) {
 	case "":
+	case "version":
+		fmt.Println(engine.Version)
+		return nil
 	case "install":
 		return install()
 	case "uninstall", "quit":

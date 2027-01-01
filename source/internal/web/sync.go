@@ -177,7 +177,7 @@ func (w *WebServer) syncAuth(rw http.ResponseWriter, r *http.Request) (syncWho, 
 		n.Issued, n.Exp = now.Unix(), now.Add(syncIdle).Unix()
 		rw.Header().Set(syncTokenHdr, syncSign(key, n))
 	}
-	return syncWho{claims: c, ro: ro, sess: &core.Session{User: c.User}}, true
+	return syncWho{claims: c, ro: ro, sess: &core.Session{User: c.User, Site: core.SiteFiles}}, true
 }
 
 func (w *WebServer) syncRoutes(mux *http.ServeMux, on func(http.Handler) http.Handler) {
@@ -323,7 +323,7 @@ func (w *WebServer) handleSyncFolders(rw http.ResponseWriter, r *http.Request, w
 		list = append(list, map[string]any{"id": st.ID, "ignore": f.Cfg.Ignore, "max_file_mb": f.Cfg.MaxFileMB})
 	}
 	// put: this server takes a small file in one request; gzip: and files compressed
-	syncOK(rw, map[string]any{"folders": list, "user": who.claims.User, "read_only": who.ro, "put": true, "gzip": true})
+	syncOK(rw, map[string]any{"folders": list, "user": who.claims.User, "read_only": who.ro, "put": true, "gzip": true, "version": core.Version()})
 }
 
 // handleSyncDirs names the folders inside a folder, without its files.
@@ -503,6 +503,9 @@ func (w *WebServer) syncStartUpload(rw http.ResponseWriter, who syncWho, in sync
 		core.JsonError(rw, http.StatusBadRequest, "bad request")
 		return nil, nil, 0
 	}
+	if clientsRefused(rw, who.sess, in.Path) {
+		return nil, nil, 0
+	}
 	f := w.fdFolderOf(rw, in.Folder)
 	if f == nil {
 		return nil, nil, 0
@@ -603,6 +606,9 @@ func (w *WebServer) handleSyncMkdir(rw http.ResponseWriter, r *http.Request, who
 	if !syncIn(rw, r, &in) {
 		return
 	}
+	if clientsRefused(rw, who.sess, in.Path) {
+		return
+	}
 	f := w.fdFolderOf(rw, in.Folder)
 	if f == nil {
 		return
@@ -619,6 +625,9 @@ func (w *WebServer) handleSyncMkdir(rw http.ResponseWriter, r *http.Request, who
 func (w *WebServer) handleSyncDelete(rw http.ResponseWriter, r *http.Request, who syncWho) {
 	var in struct{ Folder, Path, Base string }
 	if !syncIn(rw, r, &in) {
+		return
+	}
+	if clientsRefused(rw, who.sess, in.Path) {
 		return
 	}
 	f := w.fdFolderOf(rw, in.Folder)
@@ -639,6 +648,9 @@ func (w *WebServer) handleSyncDelete(rw http.ResponseWriter, r *http.Request, wh
 func (w *WebServer) handleSyncRename(rw http.ResponseWriter, r *http.Request, who syncWho) {
 	var in struct{ Folder, From, To, Base string }
 	if !syncIn(rw, r, &in) {
+		return
+	}
+	if clientsRefused(rw, who.sess, in.From, in.To) {
 		return
 	}
 	f := w.fdFolderOf(rw, in.Folder)

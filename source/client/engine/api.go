@@ -123,8 +123,10 @@ type Client struct {
 	plain  *atomic.Bool  // set: nothing is compressed; nil or unset: files are, where it helps
 
 	upRate, downRate atomic.Int64 // bytes a second on the network, as last seen
-	up               *Limiter     // of the files' own bytes; nil: none
-	down             *Limiter
+
+	answered func(version string) // told what release the server says it is; "": it does not say
+	up       *Limiter             // of the files' own bytes; nil: none
+	down     *Limiter
 }
 
 // NewClient makes a client for server; token may be empty until SignIn.
@@ -381,11 +383,15 @@ func (c *Client) Folders(ctx context.Context) ([]Folder, bool, error) {
 		ReadOnly bool     `json:"read_only"`
 		Put      bool     `json:"put"`
 		Gzip     bool     `json:"gzip"`
+		Version  string   `json:"version"`
 	}
 	err := c.call(ctx, "GET", "/api/sync/folders", nil, &d)
 	if err == nil {
 		c.canPut.Store(d.Put)
 		c.canZip.Store(d.Gzip)
+		if c.answered != nil {
+			c.answered(d.Version)
+		}
 	}
 	return d.Folders, d.ReadOnly, err
 }

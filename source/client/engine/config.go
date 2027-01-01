@@ -28,6 +28,8 @@ type Config struct {
 	DownMbps    int  `json:"down_mbps,omitempty"`
 	// NoCompress: files go as they are.  Unset, they are compressed where that helps.
 	NoCompress bool `json:"no_compress,omitempty"`
+	// BadBuild: an update that turned out not to be the release its name says; it is not offered again.
+	BadBuild string `json:"bad_build,omitempty"`
 
 	mu      sync.Mutex
 	dir     string
@@ -35,6 +37,15 @@ type Config struct {
 	up      Limiter
 	down    Limiter
 	plain   atomic.Bool // NoCompress, as the clients see it
+
+	heard, heardFrom string // the release the server last said it is, and which server that was
+}
+
+// Bad says whether the build with this ID was found to be wrong.
+func (c *Config) Bad(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.BadBuild == id
 }
 
 // Limits returns the speed limits in Mbps.
@@ -58,6 +69,19 @@ func (c *Config) Follows() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.FollowLinks
+}
+
+// OlderServer stands for the release of a server too old to say.
+const OlderServer = "older"
+
+// ServerVersion is the release the configured server said it is when last asked: "" when it has not been.
+func (c *Config) ServerVersion() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.heardFrom != c.Server {
+		return ""
+	}
+	return c.heard
 }
 
 // Compresses says whether files are compressed on the way.
@@ -210,6 +234,14 @@ func (c *Config) Client() *Client {
 	})
 	cl.up, cl.down = &c.up, &c.down
 	cl.plain = &c.plain
+	cl.answered = func(v string) {
+		if v == "" {
+			v = OlderServer
+		}
+		c.mu.Lock()
+		c.heard, c.heardFrom = v, server
+		c.mu.Unlock()
+	}
 	return cl
 }
 

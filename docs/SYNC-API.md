@@ -49,6 +49,10 @@ Every write names what the client last saw (`base`). If the server has something
 
 Any of these may be sent again when its answer was lost. An upload is taken up by calling `begin` again with the same body: `offset` says where to go on. What arrived of a `put` that broke off is part of the same upload. A node that has no `put` answers it `404`.
 
+**Release.** `folders` answers `version`, the server's release.
+
+**Client builds.** A folder `FileDirector_Clients` (any case) at the top of a synced folder is read-only to this API: every write into it answers `403`. Clients update themselves from it and leave it out of syncing.
+
 **Compression.** `zput` and `zchunk` are offered when `folders` answers `gzip: true`; a node without them answers `404` or `405`. `GET /api/sync/file` with `gzip=1` and `Accept-Encoding: gzip` may answer with `Content-Encoding: gzip` (`206` and `Content-Range` for a `Range` of the form `bytes=n-`), unless the file would hardly shrink. Speed limits count the compressed bytes. Uploads are held by one node; on another the upload starts over. What is replaced or deleted goes to the folder's trash. Ignored names are refused.
 
 On `429` or `503` wait as `Retry-After` says.

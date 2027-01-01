@@ -39,6 +39,9 @@ func main() {
 		}
 		os.Exit(1)
 	}
+	if restart != nil { // everything this one held has been let go
+		restart()
+	}
 }
 
 func run(args []string) error {
@@ -55,6 +58,9 @@ func run(args []string) error {
 	}
 	switch fs.Arg(0) {
 	case "":
+	case "version":
+		fmt.Println(engine.Version)
+		return nil
 	case "install":
 		return install()
 	case "uninstall":
