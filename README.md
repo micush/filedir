@@ -10,6 +10,7 @@ It is a single Go program that uses nothing outside the standard library. It sha
 
 - [Features](#features)
 - [What you get](#what-you-get)
+- [Sync clients](#sync-clients)
 - [Status](#status)
 - [Ports](#ports)
 - [How it works](#how-it-works)
@@ -52,6 +53,7 @@ It is a single Go program that uses nothing outside the standard library. It sha
 - **WebDAV**, to mount the folders as a network drive.
 - **A files site** on the shared addresses for people who only need their files, with its own sign-in and groups.
 - **Public links** that download one file for 1 to 30 days.
+- **Sync clients** for Windows, macOS and Linux, which keep chosen folders on a computer in step both ways and update themselves. See [Sync clients](#sync-clients).
 - **Upload from URL**: the node fetches a file by itself.
 
 ### Alerts
@@ -121,29 +123,7 @@ Properties gives a file and a folder the same facts. For a folder, the size is e
 
 **Quick change detection.** A change made on a node's disk is noticed within about a second (inotify), and the other nodes are told right away. A scan every 30 seconds remains as a safety net.
 
-**Sync client.** It keeps a folder on a person's computer the same as a filedir folder. On Linux (KDE and GNOME) it is an app with a tray icon; on Windows and macOS it is so far the command `filedir-sync`, with apps to follow.
-
-**Very large folders.** A client keeps its list of a folder on disk, not in memory, so a folder with a million files needs no more memory than a small one; a pass that finds a change still takes tens of seconds there. Such a folder is looked over less often the longer a look takes; the server is still asked every 30 seconds, and a change made on the computer itself is noticed at once only where the system can watch every folder. On Linux, on servers and computers alike, raise `fs.inotify.max_user_watches` above the number of folders, or changes are found by the timed looks only; on a server that means a whole scan every 30 seconds. A server holding a million files uses about 800 MB of memory.
-
-**Linux app.** Build it in `source/`, copy the one file to the computer and start it. It offers to add itself to the applications and to start at login, then asks for the server, your name and password, and the folder to sync.
-
-```sh
-CGO_ENABLED=0 go build -o filedir-tray ./client/filedirtray   # GOARCH=amd64 or arm64 for another kind of computer
-```
-
-Everything is in one window with tabs for status, folders, account, settings and about (the client's and the server's release, and what it runs on). The app draws it itself and needs no toolkit and no extra program: it speaks X11 (on a Wayland desktop through XWayland, which KDE and GNOME start by themselves), uses a TrueType font of the system, and follows the desktop's light or dark setting. It takes no typing through an input method (as for Chinese or Japanese); paste such text instead. It sends and fetches 4 files at once (1 to 10, under Settings); on a link with a long round trip, more at once helps most with many small files. Settings can also limit the upload and download speed in Mbps. Files are compressed on the way where that saves time (not photos, video or archives, which hardly shrink, and not over links quicker than about 160 Mbps); "Compress transfers" under Settings turns this off (`"no_compress": true` in `config.json` for the command-line client). A click on the tray icon opens the window; the icon's menu has the folders, sync now and pause. **GNOME** shows tray icons only with the AppIndicator extension (Ubuntu has it; on Fedora install `gnome-shell-extension-appindicator`); without it, syncing and notifications work and the window is how you change settings. The sign-in is kept in the desktop's keyring when there is one, otherwise in `~/.config/filedir-sync/config.json`, readable by you only. With a directory (LDAP) account and no directory service account, the app keeps your password in the keyring and signs in again every four hours; the password is never written to a file, so without a keyring it is asked for again after the app restarts. `filedir-tray uninstall` removes it again; folders and settings stay.
-
-**The command.** Build it in `source/` (set `GOOS` to `windows` or `darwin` for those). On one computer use the app or the command, not both at once.
-
-```
-go build -o filedir-sync ./client/filedirsync
-./filedir-sync login --server https://files.example.com --user pat
-./filedir-sync folders
-./filedir-sync add --folder docs --local ~/docs
-./filedir-sync watch
-```
-
-A certificate this computer does not know is shown at sign-in; accept it and only that certificate is trusted from then on. `--insecure` switches the check off altogether, which lets anyone who can intercept the connection read the password. `--sub PATH` syncs one subfolder. When both sides changed a file, the server's version keeps the name and yours is kept beside it as a conflict copy. What a sync replaces or removes here goes to `.filedir-sync/trash` in the folder for 30 days. Do not delete `.filedir-sync`: without it the folder is not synced. The API it uses is in [docs/SYNC-API.md](docs/SYNC-API.md).
+**Sync clients.** Apps for Windows, macOS and Linux keep folders on a person's computer the same as on filedir. See [Sync clients](#sync-clients).
 
 **WebDAV.** The files site also speaks WebDAV at `/dav/`, so you can mount it as a network drive in Windows or Finder, or use it with rclone. It uses the same sign-in and groups as the Files page. A file the ignore patterns cover can still be written, read, deleted and renamed by its name over WebDAV, so that programs which save through a temporary file (such as `*.tmp`) work; it is not listed and does not reach the other nodes.
 
@@ -159,6 +139,92 @@ The pictures in this README come from the GUI running against made-up data, so t
 
 Several nodes can share a gateway VIP (see below), and you can manage the whole cluster from any node, in the GUI or on the command line.
 
+## Sync clients
+
+FileDirector Sync keeps folders on a computer the same as folders, or subfolders, on filedir. You choose what to sync. New, changed, renamed and deleted files go both ways, without being asked about, and any account that may sign in to the files site can use it (a read-only account only receives). It is written in Go with nothing outside the standard library, so each build is one program that needs nothing installed.
+
+It talks to port 443 on a gateway address. Enter the server, your name and password. A directory (LDAP or Active Directory) account works. If the certificate is not one the computer knows, such as a self-signed one, it is shown to you; accept it and only that certificate is trusted from then on.
+
+### Install
+
+| Computer | File | How |
+|---|---|---|
+| Windows 10/11, Intel/AMD | `FileDirectorSync-<version>-windows-amd64.exe` | run it |
+| Windows on ARM | `...-windows-arm64.exe` | run it |
+| Windows 7/8, 64-bit or 32-bit | `...-windows-legacy.exe`, `...-windows-legacy-x86.exe` | run it |
+| macOS 13 and later | `...-macos.zip` | unzip, drag to Applications |
+| macOS 10.13 to 12 (Apple silicon from 11) | `...-macos-legacy.zip` | unzip, drag to Applications |
+| Linux, Intel/AMD or ARM 64-bit | `...-linux-amd64`, `...-linux-arm64` | `chmod +x`, then run it |
+
+**Windows.** Settings has **Add to Start menu** (no administrator needed; the program is copied to `%LOCALAPPDATA%\Programs`) and **Start at login**. The program is not signed: Windows usually warns once (**More info**, **Run anyway**), and a Windows 11 computer with Smart App Control on does not run it at all. Running a newer download replaces the installed program.
+
+**macOS.** The app lives in the menu bar; Settings sets it to start at login. It is not signed or notarized, so the first time macOS refuses it: on Monterey, Control-click it and choose **Open**; on newer releases, use **Open Anyway** under System Settings, Privacy & Security. Errors are written to `~/Library/Logs/FileDirectorSync.log`.
+
+**Linux.** The app offers to add itself to the applications and to start at login. Where a release comes with `FileDirectorSync-<version>-linux-install.sh`, `sh` that file does the same for either processor. It speaks X11 (XWayland on a Wayland desktop), uses a TrueType font of the system and follows the light or dark setting. It takes no typing through an input method (as for Chinese or Japanese); paste such text instead. GNOME shows tray icons only with the AppIndicator extension (Ubuntu has it; on Fedora install `gnome-shell-extension-appindicator`); without it, syncing works and the window is how you change settings. `filedir-tray uninstall` removes the app again; folders and settings stay.
+
+### The window
+
+Tabs for status, folders, account, settings and about. The tray or menu bar icon opens it and has the folders, sync now and pause. Closing the window keeps syncing; **Quit** stops it.
+
+Under Settings:
+
+- **Files at once**: 1 to 10, default 4. More helps with many small files on a link with a long round trip.
+- **Upload limit** and **Download limit**, in Mbps.
+- **Follow symbolic links**.
+- **Compress transfers**, on by default. It is used where it saves time: not for photos, video or archives, and not on links quicker than about 160 Mbps.
+
+The sign-in is kept in the system's credential store (on Linux the desktop keyring, if there is one; otherwise `~/.config/filedir-sync/config.json`, readable by you only). With a directory account and no directory service account, the app keeps your password in the credential store and signs in again every four hours; without such a store the password is asked for again after a restart.
+
+### What happens to your files
+
+- If a file changed on both sides, the server's version keeps the name and yours is kept beside it as a conflict copy.
+- What a sync replaces or removes on the computer goes to `.filedir-sync/trash` in the folder for 30 days. Do not delete `.filedir-sync`: without it the folder is not synced.
+- A connection that drops or stalls is given up and tried again; an upload or download that was cut off carries on.
+- The client asks the server for changes about every 30 seconds, at a slightly random time so that many clients do not ask at once. A change made on the computer is sent at once where the system tells of it (macOS: the folders are looked over every few seconds).
+
+**Leaving files out.** Set **Ignore** patterns on the folder (Configure ▸ Folders), such as `*.iso` or `node_modules/`. They apply to every client and to the copying between nodes, and files already there are left where they are. **Max MB** leaves out large files. Files that systems and office programs leave behind (`.DS_Store`, `Thumbs.db`, `desktop.ini`, lock files) are always left out. A client has no list of its own; sync only the subfolders a computer needs.
+
+### Very large folders
+
+A client keeps its list of a folder on disk, not in memory, so a folder with a million files needs no more memory than a small one; a pass that finds a change still takes tens of seconds there. Such a folder is looked over less often the longer a look takes (the server is still asked every 30 seconds).
+
+On Linux, on servers and computers alike, raise `fs.inotify.max_user_watches` above the number of folders, or changes are found by the timed looks only; on a server that means a whole scan every 30 seconds. A server holding a million files uses about 800 MB of memory.
+
+### Updating the clients
+
+A client from version 169 on updates itself from a folder named `FileDirector_Clients` at the top of a synced folder on the server. Put the new builds there, under the names above, from the admin interface (port 4450, Files), which is the only way to change that folder: the files site, WebDAV, sync clients and MCP can only read it. Clients do not sync it to anyone's computer.
+
+A client looks when it starts, every four hours and when its About tab is opened, and offers the highest version of its own kind that is newer than itself. Nothing is installed until it is clicked. The new program is first run to say its version; if it does not run or says another number, the old one stays. The command does not update itself.
+
+Whoever can sign in to the admin interface, or has a shell on a node, decides what the clients run.
+
+### The command
+
+For scripts and computers without a desktop. On one computer use the app or the command, not both at once.
+
+```
+go build -o filedir-sync ./client/filedirsync     # in source/; set GOOS for windows or darwin
+./filedir-sync login --server https://files.example.com --user pat
+./filedir-sync folders
+./filedir-sync add --folder docs --local ~/docs
+./filedir-sync watch
+```
+
+Also `sync` (one pass), `remove`, `logout` and `version`. `add --sub PATH` syncs one subfolder. `login --insecure` switches the certificate check off, which lets anyone who can intercept the connection read the password. The API is described in [docs/SYNC-API.md](docs/SYNC-API.md).
+
+### Build the apps
+
+In `source/`:
+
+```sh
+CGO_ENABLED=0 go build -o filedir-tray ./client/filedirtray                                        # Linux; GOARCH=amd64 or arm64
+CGO_ENABLED=0 GOOS=windows go build -ldflags="-H windowsgui" -o FileDirectorSync.exe ./client/filedirtray
+```
+
+For macOS compile `./client/filedirtray` twice with `CGO_ENABLED=0 GOOS=darwin` (`GOARCH=amd64` and `arm64`), make the icon with `ICNS=icon.icns go test -run TestICNS ./client/filedirtray` (on Linux), and join them with `go run ./client/macbundle` (its flags are at the top of its source).
+
+The legacy builds (Windows 7/8 and Server 2008 R2 to 2012 R2, macOS 10.13 to 12) are made with Go 1.20 in a copy of `source/` whose `go.mod` says `go 1.20`; Go 1.20 gets no more security fixes. The client must therefore keep building with Go 1.20: no `range` over a number, its own `min`, `max` and `client/slices`, and a copy of any loop variable that a function holds on to.
+
 ## Status
 
 | Area | State |
@@ -169,7 +235,8 @@ Several nodes can share a gateway VIP (see below), and you can manage the whole 
 | Files site | the Files page alone, on the gateway addresses at port 443, for end users, with shared sessions |
 | MCP | `files_status`, `files_list`, `files_read`, `files_download_url`, `list_nodes`, `get_topology`, and, for read-write keys, `files_write`, `files_upload_url`, `files_mkdir`, `files_copy`, `files_move` and `files_delete` |
 | Web GUI | Files (the default page), Topology, Monitor (including Files), Configure (including Folders) |
-| Not yet | rarest-first block ordering (blocks are taken in random order while a file is shared) |
+| Sync clients | Windows, macOS, Linux (KDE and GNOME), a command for scripts, self-update |
+| Not yet | permissions per folder (access is full or read-only, by group, for everything), a history of file versions beyond the trash, public links to folders or for uploading, or links that can be withdrawn, mobile apps, files fetched only when opened, rarest-first block ordering |
 
 ## Ports
 
@@ -178,7 +245,7 @@ Several nodes can share a gateway VIP (see below), and you can manage the whole 
 | 4450 | web GUI |
 | 4451 | cluster (join, config, updates) |
 | 4452 | file transfer between nodes (`cluster.file_listen`) |
-| 443 | MCP and the files site, on the gateway addresses |
+| 443 | the files site, WebDAV, the sync clients and MCP, on the gateway addresses |
 
 Gateway ids start at 137.
 
@@ -379,55 +446,3 @@ filedir uses Go's standard library only. The GUI's PAM login needs cgo and the P
 ## License
 
 GPL-3.0; see `LICENSE`.
-
-## Updating the sync clients
-
-FileDirector Sync (168 and older cannot) updates itself from a folder named `FileDirector_Clients` at the top of a synced
-folder on the server. Put the new builds there from the admin interface (port 4450, Files), which is the only way to
-change that folder: the files site, WebDAV, sync clients and MCP can only read it. Its name says what a build is:
-
-| Client | File |
-|---|---|
-| Windows 10/11, Intel/AMD | `FileDirectorSync-<version>-windows-amd64.exe` |
-| Windows on ARM | `FileDirectorSync-<version>-windows-arm64.exe` |
-| Windows 7/8, 64-bit | `FileDirectorSync-<version>-windows-legacy.exe` |
-| Windows 7/8, 32-bit | `FileDirectorSync-<version>-windows-legacy-x86.exe` |
-| macOS 13 and later | `FileDirectorSync-<version>-macos.zip` |
-| macOS 10.13 to 12 | `FileDirectorSync-<version>-macos-legacy.zip` |
-| Linux | `FileDirectorSync-<version>-linux-amd64`, `-linux-arm64` |
-
-A client looks when it starts, every four hours and when its About tab is opened, and offers the highest version of its
-own kind that is newer than itself, in its menu and on the About tab. Nothing is installed until it is clicked. The new
-program is first run to say its version; if it does not run or says another number, the old one stays. The folder is
-not synced to anyone's computer. The command-line `filedir-sync` does not update itself.
-
-Whoever can sign in to the admin interface, or has a shell on a node, decides what the clients run.
-
-## FileDirector Sync for Windows
-
-Build with `CGO_ENABLED=0 GOOS=windows go build -ldflags="-H windowsgui" -o FileDirectorSync.exe ./client/filedirtray`
-in `source/`. Run the program; Settings adds it to the Start menu and starts it at login.
-
-That build needs Windows 10 or Server 2016. For Windows 7, 8 and Server 2008 R2 to 2012 R2, build the same command with
-Go 1.20 in a copy of `source/` whose `go.mod` says `go 1.20` (`GOARCH=amd64`, or `386` for 32-bit). Go 1.20 gets no
-more security fixes.
-
-## FileDirector Sync for macOS
-
-Unzip, drag the app to Applications, and the first time right-click it and choose Open (it is not signed). It lives in
-the menu bar; Settings sets it to start at login. Errors are written to `~/Library/Logs/FileDirectorSync.log`.
-
-There are two builds, each for both Intel and Apple silicon:
-
-| Download | macOS | Built with |
-|---|---|---|
-| `FileDirectorSync-mac.zip` | 13 and later | the current Go |
-| `FileDirectorSync-mac-legacy.zip` | 10.13 to 12 (Apple silicon from 11) | Go 1.20, which gets no more security fixes |
-
-To build one, compile `./client/filedirtray` twice with `CGO_ENABLED=0 GOOS=darwin` (`GOARCH=amd64` and `arm64`),
-make the icon with `ICNS=icon.icns go test -run TestICNS ./client/filedirtray` (on Linux), and join them with
-`go run ./client/macbundle` (its flags are at the top of its source). For the legacy build, use Go 1.20 in a copy of
-`source/` whose `go.mod` says `go 1.20`.
-
-The client must therefore keep building with Go 1.20: no `range` over a number, its own `min`, `max` and
-`client/slices`, and a copy of any loop variable that a function holds on to.

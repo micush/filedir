@@ -1,5 +1,20 @@
 # Changelog
 
+## [v174] - 2027-01-01 — README brought up to date
+
+### Changed
+- README: a "Sync clients" section in one place (install on Windows, macOS and Linux, settings, what happens to files,
+  leaving files out, very large folders, updating, the command, building). It no longer says the Windows and macOS
+  apps are still to come. The features, status (with what is missing) and ports list the sync clients. No code changed.
+
+### Verified
+- The README's links to its own sections resolve.
+- gofmt, vet, race tests (without filesync/blake3 on arm64), TestSoakConverges, CGO-free tests, the cross-builds,
+  the legacy builds.
+
+### Not verified
+- The README's install steps on Windows and macOS computers.
+
 ## [v173] - 2027-01-01 — Sync client: the scroll bars can be used
 
 ### Fixed
