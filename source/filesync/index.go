@@ -296,7 +296,25 @@ func (ix *index) snapshot() []FileInfo {
 	return out
 }
 
-// after returns the entries with a sequence number above s, oldest first, and the highest sequence number in the index.
+// at returns the live entry name and, when it is a folder, the live entries in it, by name.  A snapshot would do, but it
+// is made anew after every change, and on a large index that is a second's work for each file renamed or deleted.
+func (ix *index) at(name string) []FileInfo {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	if fi := ix.files[name]; fi != nil && !fi.Deleted && fi.Kind != KDir {
+		return []FileInfo{*fi}
+	}
+	var out []FileInfo
+	under := name + "/"
+	for n, fi := range ix.files {
+		if !fi.Deleted && (n == name || strings.HasPrefix(n, under)) {
+			out = append(out, *fi)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
 // position is the position of the last entry recorded.
 func (ix *index) position() int64 {
 	ix.mu.RLock()
@@ -304,6 +322,7 @@ func (ix *index) position() int64 {
 	return ix.seq
 }
 
+// after returns the entries with a sequence number above s, oldest first, and the highest sequence number in the index.
 func (ix *index) after(s int64) ([]FileInfo, int64) {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
@@ -315,6 +334,62 @@ func (ix *index) after(s int64) ([]FileInfo, int64) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
 	return out, ix.seq
+}
+
+// page returns the oldest limit entries that keep takes among those with a sequence number above s, oldest first, the highest
+// sequence number in the index, and whether there are more.  A large index is read in many such pages, so a page costs one
+// pass and memory for limit entries, not a copy and a sort of everything that is left.  keep is asked only about entries that
+// would make the page, as it is the costly part; it is called with the index locked and must not use it.
+func (ix *index) page(s int64, limit int, keep func(*FileInfo) bool) (out []FileInfo, max int64, more bool) {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	if s >= ix.seq {
+		return nil, ix.seq, false
+	}
+	var h []*FileInfo // a heap with the newest of those taken at the top
+	for _, fi := range ix.files {
+		if fi.Seq <= s {
+			continue
+		}
+		if len(h) == limit && fi.Seq > h[0].Seq {
+			if !more && keep(fi) {
+				more = true
+			}
+			continue
+		}
+		if !keep(fi) {
+			continue
+		}
+		if len(h) < limit {
+			h = append(h, fi)
+			for i := len(h) - 1; i > 0 && h[(i-1)/2].Seq < h[i].Seq; i = (i - 1) / 2 {
+				h[i], h[(i-1)/2] = h[(i-1)/2], h[i]
+			}
+			continue
+		}
+		more = true
+		h[0] = fi
+		for i := 0; ; {
+			c := 2*i + 1
+			if c >= len(h) {
+				break
+			}
+			if c+1 < len(h) && h[c+1].Seq > h[c].Seq {
+				c++
+			}
+			if h[i].Seq >= h[c].Seq {
+				break
+			}
+			h[i], h[c] = h[c], h[i]
+			i = c
+		}
+	}
+	sort.Slice(h, func(i, j int) bool { return h[i].Seq < h[j].Seq })
+	out = make([]FileInfo, len(h))
+	for i, fi := range h {
+		out[i] = *fi
+	}
+	return out, ix.seq, more
 }
 
 // deletionsLast puts the entries that are not deletions first, as they were given, and then the deletions, the deepest first.

@@ -450,10 +450,7 @@ func (f *Folder) tombstoneAs(name string, purge bool) error {
 
 func (f *Folder) tombstoneN(name string, purge bool) (int, error) {
 	var gone []FileInfo
-	for _, l := range f.ix.snapshot() {
-		if l.Deleted || !(l.Name == name || strings.HasPrefix(l.Name, name+"/")) {
-			continue
-		}
+	for _, l := range f.ix.at(name) {
 		gone = append(gone, FileInfo{Name: l.Name, Kind: l.Kind, Deleted: true, Purge: purge, ModNs: f.now().UnixNano(), Version: l.Version.Bump(f.cfg.Node), By: f.cfg.Node})
 	}
 	return len(gone), f.ix.put(gone...)
@@ -482,12 +479,7 @@ func (f *Folder) Rename(from, to string) error {
 		return err
 	}
 	// read before the move: a scan running alongside may find the old names gone and record that first
-	var moving []FileInfo
-	for _, l := range f.ix.snapshot() {
-		if !l.Deleted && (l.Name == from || strings.HasPrefix(l.Name, from+"/")) {
-			moving = append(moving, l)
-		}
-	}
+	moving := f.ix.at(from)
 	if err := os.Rename(a, b); err != nil {
 		return err
 	}

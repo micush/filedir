@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -43,11 +42,10 @@ type seen struct {
 	ModNs int64  `json:"m,omitempty"`
 }
 
+// state is the part of the record that the step being carried out works on.
 type state struct {
-	ID     string            `json:"id"` // the marker's: a state is only good for the directory it was made with
-	Cursor string            `json:"cursor,omitempty"`
-	Remote map[string]string `json:"remote"` // what the server has ("" deleted)
-	Base   map[string]seen   `json:"base"`
+	Remote map[string]string // what the server has ("" deleted)
+	Base   map[string]seen
 }
 
 // Result is what a pass did.
@@ -78,6 +76,8 @@ type Syncer struct {
 	Progress  func(Progress) // if set, told of each file as it is taken up, and of what is left when one is done
 	Parallel  int            // how many files are sent or fetched at once; under 2: one
 	Follow    bool           // sync what symbolic links lead to; otherwise links are left alone
+	Quiet     *Quiet         // if set, a pass ends early while nothing changed on either side since the last
+	Chunk     int            // how many differences are gathered before they are carried out; 0: 4000
 
 	st      state
 	ro      bool
@@ -87,7 +87,10 @@ type Syncer struct {
 	mu      sync.Mutex // guards st, res and the two below, when files move side by side
 	saved   time.Time
 	started int
+	total   int // how many files there are to send, fetch or remove, as far as was seen beforehand
 	running []Progress
+	id      string          // the marker's
+	dirty   map[string]bool // what was agreed and is not in the journal yet
 }
 
 // Setup makes the directory and its marker, once, when the pair is added.
@@ -104,64 +107,51 @@ func Setup(local string) error {
 
 func strconvNow() string { return fmt.Sprintf("%x", time.Now().UnixNano()) }
 
-func (s *Syncer) load() error {
-	id, err := os.ReadFile(filepath.Join(s.Pair.Local, metaDir, markerFile))
-	if err != nil || len(id) == 0 {
-		return ErrNoFolder
+func (s *Syncer) clear() {
+	s.st = state{Remote: map[string]string{}, Base: map[string]seen{}}
+	s.dirty = map[string]bool{}
+}
+
+// hold takes a record into the part being worked on.
+func (s *Syncer) hold(c rec) {
+	if c.known {
+		s.st.Remote[c.name] = c.there
 	}
-	s.st = state{}
-	b, err := os.ReadFile(s.StateFile)
-	switch {
-	case os.IsNotExist(err):
-	case err != nil:
+	if c.base.Rev != "" {
+		s.st.Base[c.name] = c.base
+	}
+}
+
+// save puts what was agreed since the last time into the journal.  s.mu is held, or nothing runs beside.
+func (s *Syncer) save() error {
+	if len(s.dirty) == 0 {
+		return nil
+	}
+	list := make([]rec, 0, len(s.dirty))
+	for name := range s.dirty {
+		there, known := s.st.Remote[name]
+		list = append(list, rec{name: name, known: known, there: there, base: s.st.Base[name]})
+	}
+	if err := appendJournal(s.StateFile, s.id, list); err != nil {
 		return err
-	default:
-		if err := json.Unmarshal(b, &s.st); err != nil {
-			return fmt.Errorf("%s cannot be read: %w", s.StateFile, err)
-		}
 	}
-	if s.st.ID != string(id) { // a new or another directory: nothing has been agreed, so nothing is taken for deleted
-		s.st = state{ID: string(id)}
-	}
-	if s.st.Remote == nil {
-		s.st.Remote = map[string]string{}
-	}
-	if s.st.Base == nil {
-		s.st.Base = map[string]seen{}
-	}
+	s.dirty = map[string]bool{}
 	return nil
 }
 
-func (s *Syncer) save() error {
-	b, err := json.Marshal(s.st)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(s.StateFile), 0o700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(s.StateFile), "state-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(b)
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), s.StateFile)
-}
-
-// fetchRemote brings s.st.Remote up to date from the change feed.
+// fetchRemote takes in what the server's change feed has to say since the record was last written.
 func (s *Syncer) fetchRemote(ctx context.Context) error {
-	cursor := s.st.Cursor
-	remote := s.st.Remote
+	old, err := openRecord(s.StateFile, s.id)
+	if err != nil {
+		return err
+	}
+	defer old.close()
+	cursor := ""
+	if old != nil {
+		cursor = old.cursor
+	}
+	changes := &sorter{dir: filepath.Dir(s.StateFile)}
+	defer changes.close()
 	copied := false
 	for {
 		p, err := s.Client.changes(ctx, s.Pair.Folder, s.Pair.Sub, cursor)
@@ -171,7 +161,7 @@ func (s *Syncer) fetchRemote(ctx context.Context) error {
 		if p.Reset && !copied {
 			// the whole list comes anew.  What it does not mention is unknown, not deleted: a node that is still
 			// catching up lacks files.
-			remote, copied = map[string]string{}, true
+			copied = true
 		}
 		for _, e := range p.Entries {
 			name := e.Name
@@ -181,21 +171,30 @@ func (s *Syncer) fetchRemote(ctx context.Context) error {
 				}
 				name = strings.TrimPrefix(name, s.Pair.Sub+"/")
 			}
+			c := rec{name: name, known: true, there: e.Rev, remoteOnly: true}
 			switch {
 			case e.Deleted:
-				remote[name] = revNone
+				c.there = revNone
 			case e.Dir:
-				remote[name] = revDir
-			default:
-				remote[name] = e.Rev
+				c.there = revDir
 			}
+			changes.add(c)
 		}
 		cursor = p.Cursor
 		if !p.More {
-			s.st.Remote, s.st.Cursor = remote, cursor
-			return nil
+			break
 		}
 	}
+	src, err := changes.sorted()
+	if err != nil {
+		return err
+	}
+	var under source = old
+	if copied {
+		under = forgotten{old}
+	}
+	merged := newLayers(under, src)
+	return writeStore(s.StateFile, s.id, cursor, merged)
 }
 
 // badName says why a name from the server cannot be a file here.  The server is not trusted with where files go.
@@ -258,103 +257,6 @@ func (s *Syncer) leftOut(name string, dir bool) bool {
 }
 
 // scan reads the directory: name to what is there.  A file whose size and time are as last agreed is not read again.
-func (s *Syncer) scan() (map[string]seen, map[string]bool, error) {
-	here := map[string]seen{}
-	blind := map[string]bool{} // could not be read: left entirely alone
-	root, err := Resolve(s.Pair.Local)
-	if err != nil {
-		return nil, nil, err
-	}
-	// a folder that cannot be walked must not pass for an empty one: everything in it would be deleted on the server
-	if info, err := os.Stat(root); err != nil {
-		return nil, nil, err
-	} else if !info.IsDir() {
-		return nil, nil, fmt.Errorf("%s is not a folder", s.Pair.Local)
-	}
-	// where links have been followed to: nothing is read twice, so that no link leads round in a circle
-	taken := []string{root}
-	ignored := func(rel string, why string) {
-		blind[rel] = true
-		s.skip(rel, why)
-	}
-	var walk func(dir, prefix string) error
-	walk = func(dir, prefix string) error {
-		// with the separator at the end, a folder that is still behind a link is walked into
-		return filepath.WalkDir(dir+string(filepath.Separator), func(p string, d fs.DirEntry, werr error) error {
-			rel, _ := filepath.Rel(dir, p)
-			rel = filepath.ToSlash(rel)
-			if rel == "." {
-				if werr == nil && !d.IsDir() {
-					return fmt.Errorf("%s cannot be read as a folder", dir)
-				}
-				return werr
-			}
-			rel = path.Join(prefix, rel)
-			if s.leftOut(rel, d != nil && d.IsDir()) {
-				if d != nil && d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if werr != nil {
-				ignored(rel, werr.Error())
-				if d != nil && d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if d.IsDir() {
-				here[rel] = seen{Rev: revDir}
-				return nil
-			}
-			info, err := d.Info()
-			if err == nil && s.Follow && isLink(p, info.Mode()) {
-				if info, err = os.Stat(p); err != nil {
-					ignored(rel, "a link that leads nowhere")
-					return nil
-				}
-				to, err := Resolve(p)
-				if err != nil || inside(to, filepath.Join(root, metaDir)) {
-					ignored(rel, "a link that cannot be followed")
-					return nil
-				}
-				if info.IsDir() {
-					if s.leftOut(rel, true) {
-						return nil
-					}
-					if slices.ContainsFunc(taken, func(t string) bool { return inside(to, t) || inside(t, to) }) {
-						ignored(rel, "a link to something that is synced already")
-						return nil
-					}
-					taken = append(taken, to)
-					here[rel] = seen{Rev: revDir}
-					if err := walk(to, rel); err != nil {
-						ignored(rel, err.Error())
-					}
-					return nil
-				}
-			}
-			if err != nil || !info.Mode().IsRegular() {
-				ignored(rel, "not a plain file")
-				return nil
-			}
-			if b, ok := s.st.Base[rel]; ok && b.Rev != revDir && b.Size == info.Size() && b.ModNs == info.ModTime().UnixNano() {
-				here[rel] = b
-				return nil
-			}
-			rev, st, err := revOfFile(p)
-			if err != nil {
-				ignored(rel, err.Error())
-				return nil
-			}
-			here[rel] = seen{rev, st.Size(), st.ModTime().UnixNano()}
-			return nil
-		})
-	}
-	err = walk(root, "")
-	return here, blind, err
-}
-
 func (s *Syncer) skip(name, why string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -429,10 +331,10 @@ func (s *Syncer) Run(ctx context.Context) (Result, error) {
 	if r, err := Resolve(s.Pair.Local); err == nil {
 		s.Pair.Local = r
 	}
-	if err := s.load(); err != nil {
-		return s.res, err
+	marker, err := os.ReadFile(filepath.Join(s.Pair.Local, metaDir, markerFile))
+	if err != nil || len(marker) == 0 {
+		return s.res, ErrNoFolder
 	}
-	s.emptyTrash()
 	folders, ro, err := s.Client.Folders(ctx)
 	if err != nil {
 		return s.res, err
@@ -446,76 +348,283 @@ func (s *Syncer) Run(ctx context.Context) (Result, error) {
 	if !found {
 		return s.res, fmt.Errorf("the server has no folder %q", s.Pair.Folder)
 	}
-	s.ro = ro
+	s.ro, s.id = ro, string(marker)
+	// summed before the pass looks, so that what changes while it runs is seen by the next
+	var key string
+	var sum uint64
+	quiet := false
+	if s.Quiet != nil {
+		key = s.key(marker, ro)
+		start := time.Now()
+		sum, quiet = s.sum()
+		s.Quiet.Took = time.Since(start)
+		if quiet {
+			same, err := s.nothingNew(ctx, key, sum)
+			if err != nil {
+				return s.res, err
+			}
+			if same {
+				s.res.Skipped = append([]string(nil), s.Quiet.skipped...)
+				return s.res, nil
+			}
+		}
+		*s.Quiet = Quiet{Took: s.Quiet.Took} // it says nothing until this pass has gone through
+	}
+	s.emptyTrash()
 	if err := s.fetchRemote(ctx); err != nil {
 		return s.res, err
 	}
-	here, blind, err := s.scan()
+	s.clear()
+	s.saved, s.started, s.total, s.running = time.Now(), 0, 0, nil
+	err = s.reconcile(ctx)
+	// what was agreed goes into the record, also when the pass broke off
+	if serr := s.save(); serr != nil && err == nil {
+		err = serr
+	}
+	if serr := foldJournal(s.StateFile, s.id); serr != nil && err == nil {
+		err = serr
+	}
+	s.st, s.dirty = state{}, nil
+	if quiet && err == nil && ctx.Err() == nil {
+		cursor := ""
+		if st, err := openStore(s.StateFile, s.id); err == nil && st != nil {
+			cursor = st.cursor
+			st.close()
+		}
+		*s.Quiet = Quiet{key: key, cursor: cursor, sum: sum, at: time.Now().Round(0), skipped: append([]string(nil), s.res.Skipped...), Took: s.Quiet.Took}
+	}
+	return s.res, err
+}
+
+// pair is one name as the record and the walk have it.
+type pair struct {
+	rec  rec
+	here *found // nil: not on this computer
+}
+
+// compare reads the record and the folder side by side and calls use for every name in either that is to be looked
+// at.  What cannot be looked at is left entirely alone, with all that is in it; tell says whether to report it.
+func (s *Syncer) compare(ctx context.Context, tell bool, use func(pair, func(why string)) error) error {
+	record, err := openStore(s.StateFile, s.id)
 	if err != nil {
-		return s.res, err
+		return err
 	}
-	names := map[string]bool{}
-	for n := range here {
-		names[n] = true
+	defer record.close()
+	walk, err := s.newWalker()
+	if err != nil {
+		return err
 	}
-	for n := range s.st.Base {
-		names[n] = true
-	}
-	for n, r := range s.st.Remote {
-		if r != revNone {
-			names[n] = true
+	skip := func(name, why string) {
+		if tell {
+			s.skip(name, why)
 		}
 	}
-	folded := map[string]string{} // Windows and macOS take names that differ in case for one file
-	var steps []step
-	for _, n := range sortedKeys(names) {
-		if blind[n] || underBlind(n, blind) {
+	c, cerr := record.next()
+	f, has := walk.next()
+	blind := "" // all below this is left alone
+	// the name last taken at each depth: two that differ only in capitals are one file on Windows and macOS
+	var taken []string
+	for n := 0; cerr == nil || has; n++ {
+		if n%1000 == 0 && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var p pair
+		order := 0
+		switch {
+		case cerr != nil:
+			order = 1
+		case !has:
+			order = -1
+		default:
+			order = cmpName(c.name, f.name)
+		}
+		if order <= 0 {
+			p.rec = c
+			c, cerr = record.next()
+		}
+		if order >= 0 {
+			here := f
+			p.here, p.rec.name = &here, f.name
+			f, has = walk.next()
+		}
+		name := p.rec.name
+		if blind != "" && strings.HasPrefix(name, blind) {
 			continue
 		}
-		if why := badName(n); why != "" {
-			s.skip(n, why)
+		if p.here != nil && p.here.why != "" {
+			if !p.here.gone {
+				skip(name, p.here.why)
+			}
+			blind = name + "/"
 			continue
 		}
-		base := s.st.Base[n]
-		there, known := s.st.Remote[n]
-		if s.leftOut(n, base.Rev == revDir || there == revDir) {
+		if p.here == nil && p.rec.empty() {
+			continue
+		}
+		if why := badName(name); why != "" {
+			skip(name, why)
+			continue
+		}
+		if s.leftOut(name, p.rec.base.Rev == revDir || p.rec.there == revDir) {
 			continue
 		}
 		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 			// a name that is on its way out is no rival: that is how a change of capitals alone arrives
-			act := decide(here[n].Rev, there, base.Rev, known)
-			if act != actDeleteHere && act != actDeleteThere && (there != revNone || here[n].Rev != "") {
-				k := strings.ToLower(n)
-				if other, ok := folded[k]; ok {
-					s.skip(n, "differs only in capitals from "+other)
+			gone := !p.rec.known || p.rec.there == revNone
+			leaving := p.rec.base.Rev != "" && (p.here == nil && (gone || p.rec.there == p.rec.base.Rev) || p.here != nil && gone)
+			if !leaving {
+				parts := strings.Split(name, "/")
+				d := len(parts) - 1
+				if d < len(taken) && taken[d] != parts[d] && strings.EqualFold(taken[d], parts[d]) && strings.Join(taken[:d], "/") == strings.Join(parts[:d], "/") {
+					skip(name, "differs only in capitals from "+strings.Join(taken[:d+1], "/"))
+					blind = name + "/"
 					continue
 				}
-				folded[k] = n
+				taken = append(taken[:0], parts...)
 			}
 		}
-		st := step{n, decide(here[n].Rev, there, base.Rev, known), here[n], there, base.Rev, nil}
-		if st.act != actNone {
-			steps = append(steps, st)
+		if err := use(p, func(why string) { skip(name, why); blind = name + "/" }); err != nil {
+			return err
 		}
 	}
-	steps = s.renames(steps)
-	// deletions last and deepest first, so that a folder is empty when its turn comes; the rest from the top down
-	isDel := func(a action) bool { return a == actDeleteHere || a == actDeleteThere }
-	sort.SliceStable(steps, func(i, j int) bool {
-		a, b := steps[i], steps[j]
-		if isDel(a.act) != isDel(b.act) {
-			return !isDel(a.act)
+	if cerr != nil && cerr != io.EOF {
+		return cerr
+	}
+	return nil
+}
+
+// here is what is on this computer under p, reading the file only if its size and time do not say it is unchanged.
+func here(p pair) (seen, error) {
+	f, base := p.here, p.rec.base
+	switch {
+	case f == nil:
+		return seen{}, nil
+	case f.dir:
+		return seen{Rev: revDir}, nil
+	case base.Rev != "" && base.Rev != revDir && base.Size == f.size && base.ModNs == f.modNs:
+		return base, nil
+	}
+	rev, st, err := revOfFile(f.path)
+	if err != nil {
+		return seen{}, err
+	}
+	return seen{rev, st.Size(), st.ModTime().UnixNano()}, nil
+}
+
+func isDel(a action) bool { return a == actDeleteHere || a == actDeleteThere }
+
+// reconcile compares the three and carries out what differs.  It reads twice.  The first time only to find what was
+// deleted, which is little and is kept, so that a file which went from one place and came to another is renamed.
+// The second time what differs is carried out a chunk at a time.  Deletions come last and deepest first, so that a
+// folder is empty when its turn comes.
+func (s *Syncer) reconcile(ctx context.Context) error {
+	var deletes []step
+	held := map[string]rec{} // the records of the deletions
+	err := s.compare(ctx, false, func(p pair, _ func(string)) error {
+		c := p.rec
+		changed := p.here == nil || c.base.Rev == "" || !c.known || c.base.Rev != c.there ||
+			!p.here.dir && (p.here.size != c.base.Size || p.here.modNs != c.base.ModNs)
+		if !changed {
+			return nil
 		}
-		if isDel(a.act) {
-			return strings.Count(a.name, "/") > strings.Count(b.name, "/")
+		if !(p.here != nil && p.here.dir) && c.there != revDir && c.base.Rev != revDir {
+			s.total++ // roughly the files there are to send, fetch or remove, for Progress
 		}
-		return false
+		// only what has a base can have been deleted, and with the file here and on the server it has not been
+		if c.base.Rev == "" || p.here != nil && c.known && c.there != revNone {
+			return nil
+		}
+		h, err := here(p)
+		if err != nil {
+			return nil
+		}
+		if act := decide(h.Rev, c.there, c.base.Rev, c.known); isDel(act) {
+			deletes = append(deletes, step{c.name, act, h, c.there, c.base.Rev, nil})
+			held[c.name] = c
+		}
+		return nil
 	})
-	err = s.carryOut(ctx, steps)
-	if serr := s.save(); serr != nil && err == nil {
-		err = serr
+	if err != nil {
+		return err
 	}
-	return s.res, err
+	size := s.Chunk
+	if size <= 0 {
+		size = 4000
+	}
+	var chunk []step
+	var records []rec
+	flush := func() error {
+		if len(chunk) == 0 {
+			return nil
+		}
+		// what came may be what went from elsewhere
+		list := s.renames(append(append(make([]step, 0, len(deletes)+len(chunk)), deletes...), chunk...))
+		left := map[string]bool{}
+		var now []step
+		for _, st := range list {
+			if isDel(st.act) {
+				left[st.name] = true
+			} else {
+				now = append(now, st)
+			}
+		}
+		s.clear()
+		for _, c := range records {
+			s.hold(c)
+		}
+		rest := deletes[:0]
+		for _, d := range deletes {
+			if left[d.name] {
+				rest = append(rest, d)
+			} else {
+				s.hold(held[d.name])
+			}
+		}
+		deletes = rest
+		err := s.carryOut(ctx, now)
+		if serr := s.save(); serr != nil && err == nil {
+			err = serr
+		}
+		chunk, records = chunk[:0], records[:0]
+		return err
+	}
+	err = s.compare(ctx, true, func(p pair, unreadable func(string)) error {
+		c := p.rec
+		h, err := here(p)
+		if err != nil {
+			unreadable(err.Error())
+			return nil
+		}
+		act := decide(h.Rev, c.there, c.base.Rev, c.known)
+		if act == actNone || isDel(act) {
+			return nil
+		}
+		chunk = append(chunk, step{c.name, act, h, c.there, c.base.Rev, nil})
+		records = append(records, c)
+		if len(chunk) >= size {
+			return flush()
+		}
+		return nil
+	})
+	if err == nil {
+		err = flush()
+	}
+	if err != nil {
+		return err
+	}
+	if len(deletes) == 0 {
+		return nil
+	}
+	// a folder that was taken away while the pass ran must not pass for one that was emptied
+	if m, err := os.ReadFile(filepath.Join(s.Pair.Local, metaDir, markerFile)); err != nil || string(m) != s.id {
+		return ErrNoFolder
+	}
+	sort.SliceStable(deletes, func(i, j int) bool { return strings.Count(deletes[i].name, "/") > strings.Count(deletes[j].name, "/") })
+	s.clear()
+	for _, d := range deletes {
+		s.hold(held[d.name])
+	}
+	return s.carryOut(ctx, deletes)
 }
 
 // renames finds the files that only changed their name: one that went and one that came with the same content become
@@ -578,12 +687,8 @@ func (s *Syncer) renames(steps []step) []step {
 func (s *Syncer) carryOut(ctx context.Context, steps []step) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	total := 0
 	var before, moves, after []step
 	for _, st := range steps {
-		if s.doing(st) != "" {
-			total++
-		}
 		switch {
 		case st.act == actDeleteHere || st.act == actDeleteThere:
 			after = append(after, st)
@@ -595,7 +700,6 @@ func (s *Syncer) carryOut(ctx context.Context, steps []step) error {
 			before = append(before, st)
 		}
 	}
-	s.saved, s.started, s.running = time.Now(), 0, nil
 	var firstErr error
 	fail := func(err error) {
 		s.mu.Lock()
@@ -621,7 +725,7 @@ func (s *Syncer) carryOut(ctx context.Context, steps []step) error {
 		if d := s.doing(st); d != "" {
 			s.mu.Lock()
 			s.started++
-			doing = &Progress{Doing: d, Name: st.name, N: s.started, Total: total}
+			doing = &Progress{Doing: d, Name: st.name, N: s.started, Total: max(s.total, s.started)}
 			s.running = append(s.running, *doing)
 			s.tell()
 			s.mu.Unlock()
@@ -746,24 +850,6 @@ func (s *Syncer) tell() {
 		p.N, p.Also = s.started, len(s.running)-1
 		s.Progress(p)
 	}
-}
-
-func sortedKeys(m map[string]bool) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
-func underBlind(name string, blind map[string]bool) bool {
-	for i := range name {
-		if name[i] == '/' && blind[name[:i]] {
-			return true
-		}
-	}
-	return false
 }
 
 // inside: a is b, or is in it.
@@ -955,12 +1041,14 @@ func (s *Syncer) do(ctx context.Context, st step) error {
 			s.st.Base[st.name] = v
 		}
 		s.st.Remote[st.name] = v.Rev
+		s.dirty[st.name] = true
 		if v.Rev == revNone {
 			return
 		}
 		// a file or folder that both sides have means both have the folders above it
 		for d := path.Dir(st.name); d != "."; d = path.Dir(d) {
 			s.st.Base[d], s.st.Remote[d] = seen{Rev: revDir}, revDir
+			s.dirty[d] = true
 		}
 	}
 	// the old name of a rename is nothing on either side now
@@ -969,6 +1057,7 @@ func (s *Syncer) do(ctx context.Context, st step) error {
 		defer s.mu.Unlock()
 		delete(s.st.Base, name)
 		s.st.Remote[name] = revNone
+		s.dirty[name] = true
 	}
 	switch st.act {
 	case actMoveHere:
@@ -1040,6 +1129,10 @@ func (s *Syncer) do(ctx context.Context, st step) error {
 		if s.ro {
 			s.skip(st.name, "deleted here; this account may only read")
 			return nil
+		}
+		// it may have come back since the folder was read
+		if _, err := s.stat(p); !os.IsNotExist(err) {
+			return errMoved
 		}
 		err := s.Client.call(ctx, "POST", "/api/sync/delete", map[string]string{"folder": folder, "path": remote, "base": st.there}, nil)
 		if err != nil {

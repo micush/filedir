@@ -1,5 +1,37 @@
 # Changelog
 
+## [v171] - 2027-01-01 — Very large folders: sync clients use little memory; faster renames and deletes on the server
+
+### Changed
+- The sync client no longer holds its list of a folder in memory. The list is kept sorted on disk and read alongside
+  the folder; changes are carried out 4000 at a time. A folder's old record is converted at the first pass.
+- A pass that finds nothing new on either side now only looks at names, sizes and times and asks the server once.
+  Everything is compared again at least once an hour.
+- A folder that takes long to look over is looked over less often (twenty times as long as the look, at most every
+  15 minutes). The app still asks the server about every 30 seconds.
+- The Linux app walks the folders to watch them only when there may be new ones, not twice at every pass.
+- Server: the change feed takes one page from the index instead of copying and sorting all of it for every page.
+
+### Fixed
+- Server: a rename or delete through the sync or the Files page copied and sorted the whole index. At a million files
+  1,000 renames took 21 minutes; now 30 seconds.
+
+### Verified
+- At 1,000,000 empty files in 200,000 folders, Linux amd64: the sync engine peaked at 23 MB on a first download and
+  37 MB comparing an existing copy; the app on a virtual display peaked at 82 MB and rested near 25 MB.
+- A v170 record taken over by v171 partway through 400 random histories: the same files as with v170 throughout.
+- The new engine against v170's on 400 random histories of edits, renames and deletes: the same files on the server
+  and on both computers. (Histories where one name is both a file and a folder were left out: there the result varies
+  from run to run, in v170 too.)
+- TestSyncQuietPass, TestNameOrder, TestSorterAndStore, TestOldRecord, TestChangePages.
+- gofmt, vet, race tests (without filesync/blake3 on arm64), TestSoakConverges, CGO-free tests, the cross-builds,
+  the legacy builds.
+
+### Not verified
+- Memory at a million files on macOS and Windows, and with the app's window open.
+- Files with content at this scale; the measurement used empty ones.
+- A first download or an everyday change on a real network at this size.
+
 ## [v170] - 2027-01-01 — Sync clients: kept connections, spread checks; upload window on port 443
 
 ### Changed

@@ -30,15 +30,20 @@ func TestScanLinks(t *testing.T) {
 	}
 	scan := func(local string, follow bool) (here, blind []string) {
 		s := &Syncer{Pair: Pair{Local: local}, Follow: follow}
-		h, b, err := s.scan()
+		w, err := s.newWalker()
 		if err != nil {
 			t.Fatal(err)
 		}
-		for n := range h {
-			here = append(here, n)
+		for f, ok := w.next(); ok; f, ok = w.next() {
+			if f.why != "" {
+				blind = append(blind, f.name)
+			} else {
+				here = append(here, f.name)
+			}
 		}
 		slices.Sort(here)
-		return here, sortedKeys(b)
+		slices.Sort(blind)
+		return here, blind
 	}
 	for _, local := range []string{root, filepath.Join(d, "rootlink")} {
 		here, blind := scan(local, false)
@@ -81,7 +86,7 @@ func TestScanNotAFolder(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "file")
 	os.WriteFile(f, nil, 0o644)
 	for _, p := range []string{f, f + "-gone"} {
-		if _, _, err := (&Syncer{Pair: Pair{Local: p}}).scan(); err == nil {
+		if _, err := (&Syncer{Pair: Pair{Local: p}}).newWalker(); err == nil {
 			t.Errorf("%s was scanned", p)
 		}
 	}

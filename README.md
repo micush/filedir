@@ -123,6 +123,8 @@ Properties gives a file and a folder the same facts. For a folder, the size is e
 
 **Sync client.** It keeps a folder on a person's computer the same as a filedir folder. On Linux (KDE and GNOME) it is an app with a tray icon; on Windows and macOS it is so far the command `filedir-sync`, with apps to follow.
 
+**Very large folders.** A client keeps its list of a folder on disk, not in memory, so a folder with a million files needs no more memory than a small one; a pass that finds a change still takes tens of seconds there. Such a folder is looked over less often the longer a look takes; the server is still asked every 30 seconds, and a change made on the computer itself is noticed at once only where the system can watch every folder. On Linux, on servers and computers alike, raise `fs.inotify.max_user_watches` above the number of folders, or changes are found by the timed looks only; on a server that means a whole scan every 30 seconds. A server holding a million files uses about 800 MB of memory.
+
 **Linux app.** Build it in `source/`, copy the one file to the computer and start it. It offers to add itself to the applications and to start at login, then asks for the server, your name and password, and the folder to sync.
 
 ```sh

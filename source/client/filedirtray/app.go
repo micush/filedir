@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,6 +50,8 @@ type app struct {
 	current engine.Progress // the file the pass is on; empty: none
 	trouble string          // what is wrong, shown in the menu
 	told    map[string]bool // said once already
+
+	quiet map[engine.Pair]*engine.Quiet // what each folder's last whole pass left; used under passing
 
 	update        *engine.Update // a newer build on the server; nil: none
 	updating      bool
@@ -124,12 +127,18 @@ func (a *app) forget(key string) {
 func (a *app) loop() {
 	tidy()
 	t := time.NewTimer(0)
+	var due time.Time // when the folders are next looked over, if nothing asks for it sooner
 	for {
 		asked := false
 		select {
 		case <-a.ctx.Done():
 			return
 		case <-t.C:
+			// between looks at a very large folder the server is still asked at the usual pace
+			if left := time.Until(due); left > time.Second && !a.serverMoved() {
+				t.Reset(min(engine.Spread(every), left))
+				continue
+			}
 		case <-a.now:
 			asked = true
 		case <-a.watch.poke:
@@ -141,8 +150,34 @@ func (a *app) loop() {
 		}
 		go a.lookForUpdate(false)
 		a.pass(asked)
-		t.Reset(engine.Spread(every)) // not all clients at once
+		var took time.Duration
+		for _, q := range a.quiet {
+			took += q.Took
+		}
+		wait := engine.Wait(every, took) // spread, so that not all clients ask at once
+		due = time.Now().Add(wait)
+		t.Reset(min(engine.Spread(every), wait))
 	}
+}
+
+// serverMoved reports whether the server has something new for any folder.  Only loop calls it, as it does pass, so
+// a.quiet needs no lock; and no lock is held while the server is asked, so that nothing in the window waits for it.
+func (a *app) serverMoved() bool {
+	a.mu.Lock()
+	paused, pairs := a.paused, append([]engine.Pair(nil), a.pairs...)
+	a.mu.Unlock()
+	if paused || a.cfg.SignIn() == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
+	defer cancel()
+	client := a.cfg.Client()
+	for _, p := range pairs {
+		if (&engine.Syncer{Client: client, Pair: p, Quiet: a.quiet[p]}).ServerMoved(ctx) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *app) pass(asked bool) {
@@ -174,20 +209,38 @@ func (a *app) pass(asked bool) {
 	defer slow.Stop()
 
 	client := a.cfg.Client()
+	if asked || a.quiet == nil { // "Sync now" looks at everything
+		a.quiet = map[engine.Pair]*engine.Quiet{}
+	}
+	whole := false
 	host, _ := os.Hostname()
 	trouble := ""
 	for _, p := range pairs {
-		a.watch.add(p.Local)
-		s := &engine.Syncer{Client: client, Pair: p, StateFile: a.cfg.StateFile(p), Name: host, Progress: a.progress, Parallel: a.cfg.Transfers(), Follow: a.cfg.Follows()}
+		q := a.quiet[p]
+		if q == nil {
+			q = &engine.Quiet{}
+			a.quiet[p] = q
+		}
+		before := *q
+		// on Linux watching means walking every folder, so it is done when there may be new ones, not at every look
+		fresh := before.Same(engine.Quiet{})
+		if fresh {
+			a.watch.add(p.Local)
+		}
+		s := &engine.Syncer{Client: client, Pair: p, StateFile: a.cfg.StateFile(p), Name: host, Progress: a.progress, Parallel: a.cfg.Transfers(), Follow: a.cfg.Follows(), Quiet: q}
 		res, err := s.Run(ctx)
 		if errors.Is(err, engine.ErrSignIn) && a.signInAgain() {
 			a.report(p, res)
 			client = a.cfg.Client()
-			s = &engine.Syncer{Client: client, Pair: p, StateFile: a.cfg.StateFile(p), Name: host, Progress: a.progress, Parallel: a.cfg.Transfers(), Follow: a.cfg.Follows()}
+			s = &engine.Syncer{Client: client, Pair: p, StateFile: a.cfg.StateFile(p), Name: host, Progress: a.progress, Parallel: a.cfg.Transfers(), Follow: a.cfg.Follows(), Quiet: q}
 			res, err = s.Run(ctx)
 		}
 		a.progress(engine.Progress{})
-		a.watch.add(p.Local) // for the folders that came
+		changed := !q.Same(before)
+		whole = whole || changed
+		if fresh || changed {
+			a.watch.add(p.Local) // for the folders that came
+		}
 		a.report(p, res)
 		if ctx.Err() != nil {
 			break
@@ -214,6 +267,9 @@ func (a *app) pass(asked bool) {
 		if errors.Is(err, engine.ErrSignIn) {
 			break
 		}
+	}
+	if whole {
+		debug.FreeOSMemory() // what a whole pass used goes back to the system now, not in a while
 	}
 	a.mu.Lock()
 	a.syncing, a.cancel = false, nil
@@ -375,7 +431,7 @@ func (a *app) signIn(ctx context.Context, server, user, secret string, opt engin
 	err = a.cfg.Update(func() {
 		if a.cfg.Server != "" && server != a.cfg.Server {
 			for _, p := range a.cfg.Pairs {
-				os.Remove(a.cfg.StateFile(p))
+				engine.ForgetState(a.cfg.StateFile(p))
 			}
 			a.cfg.Pairs = nil
 		}
@@ -522,7 +578,7 @@ func (a *app) removeFolder(p engine.Pair) error {
 	resume := a.stopPass()
 	defer a.refresh()
 	defer resume()
-	os.Remove(a.cfg.StateFile(p))
+	engine.ForgetState(a.cfg.StateFile(p))
 	err := a.cfg.Update(func() {
 		a.cfg.Pairs = slices.DeleteFunc(slices.Clone(a.cfg.Pairs), func(q engine.Pair) bool { return q == p })
 	})

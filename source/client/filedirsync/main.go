@@ -162,7 +162,7 @@ func run(ctx context.Context, args []string) error {
 		abs, _ := filepath.Abs(*dest)
 		for i, p := range cfg.Pairs {
 			if p.Local == abs {
-				os.Remove(cfg.StateFile(p))
+				engine.ForgetState(cfg.StateFile(p))
 				cfg.Pairs = append(cfg.Pairs[:i], cfg.Pairs[i+1:]...)
 				return cfg.Save()
 			}
@@ -182,12 +182,23 @@ func run(ctx context.Context, args []string) error {
 		}
 		client := cfg.Client()
 		host, _ := os.Hostname()
+		quiet := map[engine.Pair]*engine.Quiet{} // what each folder's last pass left, for watch
 		for {
 			var failed error
+			var took time.Duration
 			for _, p := range cfg.Pairs {
 				s := &engine.Syncer{Client: client, Pair: p, StateFile: cfg.StateFile(p), Name: host, Parallel: cfg.Transfers(), Follow: cfg.Follows()}
+				if top.Arg(0) == "watch" {
+					if quiet[p] == nil {
+						quiet[p] = &engine.Quiet{}
+					}
+					s.Quiet = quiet[p]
+				}
 				res, err := s.Run(ctx)
 				report(p, res)
+				if s.Quiet != nil {
+					took += s.Quiet.Took
+				}
 				if err != nil {
 					fmt.Fprintf(os.Stderr, "%s: %v\n", p.Local, err)
 					failed = errors.New("not everything was synced")
@@ -202,7 +213,7 @@ func run(ctx context.Context, args []string) error {
 			select {
 			case <-ctx.Done():
 				return nil
-			case <-time.After(engine.Spread(max(*every, 5*time.Second))):
+			case <-time.After(engine.Wait(max(*every, 5*time.Second), took)):
 			}
 		}
 	}

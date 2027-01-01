@@ -150,17 +150,11 @@ type Change struct {
 // Changes lists what the index got after position after, oldest first, at most about limit entries.  next is where the
 // following call goes on; more says there is more.  under, when not empty, keeps only those names and what is in them.
 func (f *Folder) Changes(after int64, limit int, under []string) (out []Change, next int64, more bool) {
-	list, max := f.ix.after(after)
-	out = []Change{}
-	next = max
+	list, max, more := f.ix.page(after, limit, func(e *FileInfo) bool {
+		return within(e.Name, under) && e.Kind != KSymlink && ValidName(e.Name) == nil && !f.ignored(e.Name, e.Kind == KDir)
+	})
+	out = make([]Change, 0, len(list))
 	for _, e := range list {
-		if len(out) >= limit {
-			return out, next, true
-		}
-		next = e.Seq
-		if e.Kind == KSymlink || ValidName(e.Name) != nil || f.ignored(e.Name, e.Kind == KDir) || !within(e.Name, under) {
-			continue
-		}
 		c := Change{Name: e.Name, Dir: e.Kind == KDir, Deleted: e.Deleted}
 		if !e.Deleted {
 			c.ModNs = e.ModNs
@@ -171,6 +165,9 @@ func (f *Folder) Changes(after int64, limit int, under []string) (out []Change, 
 			}
 		}
 		out = append(out, c)
+	}
+	if more {
+		return out, list[len(list)-1].Seq, true
 	}
 	return out, max, false
 }

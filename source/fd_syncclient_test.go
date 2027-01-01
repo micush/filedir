@@ -35,7 +35,7 @@ func newComputer(t *testing.T, server, user, name, sub string, opt engine.TLSOpt
 	if err := engine.Setup(dir); err != nil {
 		t.Fatal(err)
 	}
-	return &computer{t, &engine.Syncer{Client: c, Pair: engine.Pair{Folder: "docs", Sub: sub, Local: dir}, StateFile: filepath.Join(t.TempDir(), "state.json"), Name: name}}
+	return &computer{t, &engine.Syncer{Client: c, Pair: engine.Pair{Folder: "docs", Sub: sub, Local: dir}, StateFile: filepath.Join(t.TempDir(), "state.json"), Name: name, Chunk: 2}}
 }
 
 func (c *computer) sync() engine.Result {
