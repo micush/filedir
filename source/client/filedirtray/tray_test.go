@@ -76,3 +76,19 @@ func TestIcon(t *testing.T) {
 		}
 	}
 }
+
+// Browsing opens beside the folder in the field, and a chosen folder goes into the field.
+func TestBrowseAndChoose(t *testing.T) {
+	home := t.TempDir()
+	os.Mkdir(filepath.Join(home, "sync"), 0o755)
+	for _, dir := range []string{"sync", "not-made-yet", "no/such/place", ""} {
+		if got := browseStart(filepath.Join(home, dir), home); got != home {
+			t.Errorf("%q opens at %q", dir, got)
+		}
+	}
+	f := &addForm{browsing: true}
+	f.choose(filepath.Join(home, "sync"))
+	if f.browsing || !f.typed || f.path != filepath.Join(home, "sync") {
+		t.Errorf("chosen: %+v", f)
+	}
+}

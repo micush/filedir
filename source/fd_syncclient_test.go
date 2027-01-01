@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"filedir/client/engine"
 )
@@ -266,6 +267,12 @@ func TestSyncClientBadNetwork(t *testing.T) {
 	for i := range 8 {
 		a.write("f"+string(rune('0'+i)), strings.Repeat("y", i+1))
 	}
+	// several at once, some of them alike
+	a.s.Parallel, b.s.Parallel = 4, 10
+	alike := strings.Repeat("same", 100000)
+	for i := range 12 {
+		a.write(fmt.Sprintf("alike/%d", i), alike)
+	}
 	cut.on.Store(true)
 	settle := func(c *computer) {
 		t.Helper()
@@ -297,6 +304,11 @@ func TestSyncClientBadNetwork(t *testing.T) {
 			t.Fatalf("file %d", i)
 		}
 	}
+	for i := range 12 {
+		if b.read(fmt.Sprintf("alike/%d", i)) != alike {
+			t.Fatalf("alike %d", i)
+		}
+	}
 	t.Logf("%d requests through the bad line", cut.cuts.Load())
 }
 
@@ -325,5 +337,38 @@ func TestSyncClientSubfolders(t *testing.T) {
 		if feed := asked["/api/sync/changes"] > 0; feed != old {
 			t.Fatalf("old %v: the change feed read: %v", old, feed)
 		}
+	}
+}
+
+// The speed limits hold files to their pace, up and down.
+func TestSyncClientLimits(t *testing.T) {
+	e := newSiteEnv(t, true)
+	up := newComputer(t, e.site.URL, "pat", "one", "", engine.TLSOptions{})
+	down := newComputer(t, e.site.URL, "pat", "two", "", engine.TLSOptions{})
+	up.sync()
+	down.sync()
+	limited := func(c *computer, upMbps, downMbps int) {
+		cfg, err := engine.LoadConfig(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Server, cfg.Token = e.site.URL, c.s.Client.Token()
+		if err := cfg.SetLimits(upMbps, downMbps); err != nil {
+			t.Fatal(err)
+		}
+		c.s.Client = cfg.Client()
+	}
+	limited(up, 2, 0)
+	limited(down, 0, 2)
+	up.write("paced.bin", strings.Repeat("z", 500000)) // two seconds at 2 Mbps
+	for _, c := range []*computer{up, down} {
+		start := time.Now()
+		c.sync()
+		if d := time.Since(start); d < 1900*time.Millisecond || d > 6*time.Second {
+			t.Errorf("%s: 500 kB at 2 Mbps took %v", c.s.Name, d)
+		}
+	}
+	if got := down.read("paced.bin"); len(got) != 500000 {
+		t.Fatalf("arrived: %d bytes", len(got))
 	}
 }

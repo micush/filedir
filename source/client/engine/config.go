@@ -18,10 +18,49 @@ type Config struct {
 	Pairs  []Pair     `json:"pairs,omitempty"`
 	// InKeyring: the token is in the desktop's keyring and not in this file.
 	InKeyring bool `json:"in_keyring,omitempty"`
+	// Parallel is how many files are sent or fetched at once; 0: not chosen.
+	Parallel int `json:"parallel,omitempty"`
+	// UpMbps and DownMbps limit how fast files are sent and fetched; 0: no limit.
+	UpMbps   int `json:"up_mbps,omitempty"`
+	DownMbps int `json:"down_mbps,omitempty"`
 
 	mu      sync.Mutex
 	dir     string
 	secrets SecretStore
+	up      Limiter
+	down    Limiter
+}
+
+// Limits returns the speed limits in Mbps.
+func (c *Config) Limits() (up, down int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.UpMbps, c.DownMbps
+}
+
+// SetLimits changes the speed limits, for what is on its way too, and saves them.
+func (c *Config) SetLimits(up, down int) error {
+	return c.Update(func() {
+		c.UpMbps, c.DownMbps = max(up, 0), max(down, 0)
+		c.up.SetMbps(c.UpMbps)
+		c.down.SetMbps(c.DownMbps)
+	})
+}
+
+// How many files may move at once, and how many do unless chosen.
+const (
+	MostParallel    = 10
+	DefaultParallel = 4
+)
+
+// Transfers is how many files to move at once.
+func (c *Config) Transfers() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.Parallel == 0 {
+		return DefaultParallel
+	}
+	return max(1, min(c.Parallel, MostParallel))
 }
 
 // SecretStore keeps the token somewhere better than a file: the desktop's keyring.
@@ -94,7 +133,12 @@ func LoadConfig(dir string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	return c, json.Unmarshal(b, c)
+	if err := json.Unmarshal(b, c); err != nil {
+		return c, err
+	}
+	c.up.SetMbps(c.UpMbps)
+	c.down.SetMbps(c.DownMbps)
+	return c, nil
 }
 
 // Save writes it.
@@ -129,12 +173,14 @@ func (c *Config) Client() *Client {
 	c.mu.Lock()
 	server, token, opt := c.Server, c.Token, c.TLS
 	c.mu.Unlock()
-	return NewClient(server, token, opt, func(t string) {
+	cl := NewClient(server, token, opt, func(t string) {
 		c.mu.Lock()
 		c.Token = t
 		c.mu.Unlock()
 		c.Save()
 	})
+	cl.up, cl.down = &c.up, &c.down
+	return cl
 }
 
 // StateFile is where the pair's state is kept.

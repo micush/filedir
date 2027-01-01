@@ -1,5 +1,38 @@
 # Changelog
 
+## [v158] - 2026-12-31 — Several files at once, and speed limits
+
+### Added
+- The sync client sends and fetches several files at once: 4 unless chosen, 1 to 10 under Settings ("Files at once"). Folders are still made first and removals come last. The command-line client does the same with 4 or the saved number.
+- Upload and download limits in Mbps under Settings; empty means none. A limit is for all files together, and a change takes effect on what is already on its way.
+- The Status tab says how many other files are on their way.
+
+### Changed
+- A partly fetched file is now named for the file as well as its contents, so that two identical files can be fetched side by side. One left over from v157 is fetched anew. Client only; the servers need no update for this.
+
+### Verified
+- `gofmt`, `go vet`, `go test -race -count=1`, and `CGO_ENABLED=0` vet and test (all packages but `filesync/blake3`, whose tests do not build on arm64); builds for linux amd64, arm64, arm, 386 and riscv64, and the command-line client for windows and darwin.
+- Parallel transfers with 4 and 10 at once over a connection that keeps being cut, identical files among them, three runs under the race detector.
+- The limits against a real server: 500 kB at 2 Mbps took about two seconds, up and down.
+- 100 small uploads with 20 ms added to each request: 6.2 s one at a time, 1.6 s with 4, 0.7 s with 10.
+- The Settings tab on a virtual X screen, with real clicks and typing.
+
+### Not verified
+- Speed and limits on the user's network, and on a real KDE or GNOME desktop.
+
+## [v157] - 2026-12-31 — A click in the folder browser chooses the folder
+
+### Changed
+- In the Linux sync client's folder browser, clicking a folder puts it in "Folder on this computer" and returns to the form, ready for "Start syncing". "Open" beside a folder goes inside it. "Make folder" chooses the folder it makes.
+- "Browse" opens beside the folder already in the field, not inside it. Client only; the servers need no update.
+
+### Verified
+- `gofmt`, `go vet`, `go test -race -count=1`, and `CGO_ENABLED=0` vet and test (all packages but `filesync/blake3`, whose tests do not build on arm64); builds for linux amd64, arm64, arm, 386 and riscv64. `internal/core` (not touched) failed once in its update rollback test under the race detector and passed when run again.
+- On a virtual X screen, with real clicks: Browse, a folder, Open and Make folder.
+
+### Not verified
+- On a real KDE or GNOME desktop.
+
 ## [v156] - 2026-12-31 — The folder browser says what it will pick
 
 ### Fixed

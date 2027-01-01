@@ -181,7 +181,7 @@ func run(ctx context.Context, args []string) error {
 		for {
 			var failed error
 			for _, p := range cfg.Pairs {
-				s := &engine.Syncer{Client: client, Pair: p, StateFile: cfg.StateFile(p), AllowDeletes: *allow, Name: host}
+				s := &engine.Syncer{Client: client, Pair: p, StateFile: cfg.StateFile(p), AllowDeletes: *allow, Name: host, Parallel: cfg.Transfers()}
 				res, err := s.Run(ctx)
 				report(p, res)
 				if err != nil {

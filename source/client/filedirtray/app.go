@@ -176,12 +176,12 @@ func (a *app) pass(asked bool) {
 		a.mu.Lock()
 		allow := a.allow[p]
 		a.mu.Unlock()
-		s := &engine.Syncer{Client: client, Pair: p, StateFile: a.cfg.StateFile(p), AllowDeletes: allow, Name: host, Progress: a.progress}
+		s := &engine.Syncer{Client: client, Pair: p, StateFile: a.cfg.StateFile(p), AllowDeletes: allow, Name: host, Progress: a.progress, Parallel: a.cfg.Transfers()}
 		res, err := s.Run(ctx)
 		if errors.Is(err, engine.ErrSignIn) && a.signInAgain() {
 			a.report(p, res)
 			client = a.cfg.Client()
-			s = &engine.Syncer{Client: client, Pair: p, StateFile: a.cfg.StateFile(p), AllowDeletes: allow, Name: host, Progress: a.progress}
+			s = &engine.Syncer{Client: client, Pair: p, StateFile: a.cfg.StateFile(p), AllowDeletes: allow, Name: host, Progress: a.progress, Parallel: a.cfg.Transfers()}
 			res, err = s.Run(ctx)
 		}
 		a.progress(engine.Progress{})

@@ -31,8 +31,10 @@ const (
 )
 
 type view struct {
-	a  *app
-	mu sync.Mutex
+	rates    [2]string // the speed limits as typed: up, down
+	ratesSet bool
+	a        *app
+	mu       sync.Mutex
 
 	tab   int
 	shown int // the tab of the frame before
@@ -186,8 +188,12 @@ func (v *view) statusTab(u *window.UI, y, w int) int {
 		if current.Total > 1 {
 			lead = itoa(current.N) + " of " + itoa(current.Total) + " · " + lead
 		}
+		more := ""
+		if current.Also > 0 {
+			more = " (+" + itoa(current.Also) + " more)"
+		}
 		// a long path loses its start, so that the file's own name stays
-		u.Text(114, y+76, lead+u.Fit(current.Name, w-114-u.Width(lead, 13, false), 13, false, true), 13, false, u.T.Text)
+		u.Text(114, y+76, lead+u.Fit(current.Name, w-114-u.Width(lead, 13, false)-u.Width(more, 13, false), 13, false, true)+more, 13, false, u.T.Text)
 	}
 	by := y + 100
 	switch {
@@ -398,6 +404,43 @@ func countFiles(dir string) (n int) {
 	return n
 }
 
+// parseMbps reads a speed limit as typed; empty: none.
+func parseMbps(s string) (int, bool) {
+	if s = strings.TrimSpace(s); s == "" {
+		return 0, true
+	}
+	n, err := strconv.Atoi(s)
+	return n, err == nil && n >= 0 && n <= 100000
+}
+
+func mbps(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return itoa(n)
+}
+
+// choose puts dir in the form's field and leaves the browser.
+func (f *addForm) choose(dir string) {
+	f.path, f.typed, f.browsing, f.problem = dir, true, false, ""
+}
+
+// browseStart is where the browser opens for the path in the field: beside it, so that it is there to be clicked, and
+// not inside it.
+func browseStart(dir, home string) string {
+	if dir == home {
+		return home
+	}
+	start := filepath.Dir(dir)
+	for start != filepath.Dir(start) {
+		if info, err := os.Stat(start); err == nil && info.IsDir() {
+			break
+		}
+		start = filepath.Dir(start)
+	}
+	return start
+}
+
 // folders lists the directories in dir that a person would choose among.
 func folders(dir string) []string {
 	list, _ := os.ReadDir(dir)
@@ -483,14 +526,8 @@ func (v *view) addCard(u *window.UI, y, w int) int {
 			f.typed = true
 		}
 		if u.Button("browse", window.Rect{X: x + iw - bw, Y: y, W: bw, H: 34}, "Browse", window.Normal, true) {
-			start := dir
-			for start != "/" && len(folders(start)) == 0 {
-				if _, err := os.Stat(start); err == nil {
-					break
-				}
-				start = filepath.Dir(start)
-			}
-			f.browse(start)
+			home, _ := os.UserHomeDir()
+			f.browse(browseStart(dir, home))
 		}
 		y += 44
 		if why = a.unfit(dir); why != "" {
@@ -602,10 +639,17 @@ func (v *view) browseCard(u *window.UI, y, w int) int {
 		u.Text(x, y+6, note, 13, false, u.T.Dim)
 		y += 32
 	}
+	// a click on a folder chooses it; Open goes inside, for a folder further down
+	open := u.ButtonWidth("Open")
 	for i, n := range f.list {
-		if u.Entry("dir "+itoa(i), window.Rect{X: x - 8, Y: y, W: iw + 16, H: 30}, n) {
+		if u.Entry("dir "+itoa(i), window.Rect{X: x - 8, Y: y, W: iw - open, H: 30}, n) {
+			f.choose(filepath.Join(f.at, n))
 			u.ScrollTop("page")
+			return y
+		}
+		if u.Button("open "+itoa(i), window.Rect{X: x + iw - open, Y: y, W: open, H: 30}, "Open", window.Normal, true) {
 			f.browse(filepath.Join(f.at, n))
+			u.ScrollTop("page")
 			return y
 		}
 		y += 32
@@ -620,8 +664,8 @@ func (v *view) browseCard(u *window.UI, y, w int) int {
 		} else if err := os.Mkdir(filepath.Join(f.at, name), 0o755); err != nil {
 			f.problem = err.Error()
 		} else {
-			f.problem = ""
-			f.browse(filepath.Join(f.at, name))
+			f.choose(filepath.Join(f.at, name))
+			u.ScrollTop("page")
 		}
 	}
 	y += 44
@@ -630,7 +674,7 @@ func (v *view) browseCard(u *window.UI, y, w int) int {
 	}
 	cw, kw := u.ButtonWidth(label), u.ButtonWidth("Back")
 	if u.Button("use", window.Rect{X: x, Y: y, W: cw, H: 34}, label, window.Primary, why == "") {
-		f.path, f.typed, f.browsing, f.problem = use, true, false, ""
+		f.choose(use)
 		u.ScrollTop("page")
 	}
 	if u.Button("up", window.Rect{X: x + cw + 8, Y: y, W: upw, H: 34}, "Up", window.Normal, f.at != "/") {
@@ -834,6 +878,51 @@ func (v *view) settingsTab(u *window.UI, y, w int) int {
 		}
 	}
 	y = v.failed(u, 20, y+182, w, v.problem)
+	n := a.cfg.Transfers()
+	if !v.ratesSet {
+		up, down := a.cfg.Limits()
+		v.rates, v.ratesSet = [2]string{mbps(up), mbps(down)}, true
+	}
+	up, upOK := parseMbps(v.rates[0])
+	down, downOK := parseMbps(v.rates[1])
+	h := 184
+	if !upOK || !downOK {
+		h += 22
+	}
+	u.Card(window.Rect{X: 20, Y: y, W: w, H: h})
+	u.Text(x, y+16, "Syncing", 15, true, u.T.Text)
+	u.Text(x, y+56, "Files at once", 14, false, u.T.Text)
+	bx := x + u.Width("Files at once", 14, false) + 16
+	if u.Button("fewer", window.Rect{X: bx, Y: y + 48, W: 34, H: 34}, "−", window.Normal, n > 1) {
+		v.fail(a.cfg.Update(func() { a.cfg.Parallel = n - 1 }))
+	}
+	num := itoa(n)
+	u.Text(bx+34+(40-u.Width(num, 15, true))/2, y+55, num, 15, true, u.T.Text)
+	if u.Button("more", window.Rect{X: bx + 74, Y: y + 48, W: 34, H: 34}, "+", window.Normal, n < engine.MostParallel) {
+		v.fail(a.cfg.Update(func() { a.cfg.Parallel = n + 1 }))
+	}
+	for i, label := range []string{"Upload limit", "Download limit"} {
+		ry := y + 94 + i*42
+		u.Text(x, ry+8, label, 14, false, u.T.Text)
+		if changed, _ := u.Field("rate "+itoa(i), window.Rect{X: x + 130, Y: ry, W: 90, H: 34}, &v.rates[i], "none", false); changed {
+			up, upOK = parseMbps(v.rates[0])
+			down, downOK = parseMbps(v.rates[1])
+			// what is not a number changes nothing
+			oldUp, oldDown := a.cfg.Limits()
+			if !upOK {
+				up = oldUp
+			}
+			if !downOK {
+				down = oldDown
+			}
+			v.fail(a.cfg.SetLimits(up, down))
+		}
+		u.Text(x+230, ry+8, "Mbps", 14, false, u.T.Dim)
+	}
+	if !upOK || !downOK {
+		u.Text(x, y+178, "Whole numbers only.", 13, false, u.T.Bad)
+	}
+	y += h + 12
 	u.Card(window.Rect{X: 20, Y: y, W: w, H: 116})
 	u.Text(x, y+16, "Quit", 15, true, u.T.Text)
 	u.Text(x, y+42, "Closing the window keeps syncing. Quit stops it.", 14, false, u.T.Dim)

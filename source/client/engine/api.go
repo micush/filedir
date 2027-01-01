@@ -115,6 +115,8 @@ type Client struct {
 	tries int
 	stall time.Duration // a transfer with nothing moving for this long is broken off
 	chunk int
+	up    *Limiter // of the files' own bytes; nil: none
+	down  *Limiter
 }
 
 // NewClient makes a client for server; token may be empty until SignIn.
@@ -122,6 +124,7 @@ func NewClient(server, token string, opt TLSOptions, onToken func(string)) *Clie
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSClientConfig = opt.config()
 	tr.ResponseHeaderTimeout = 2 * time.Minute
+	tr.MaxIdleConnsPerHost = MostParallel // files side by side keep their connections
 	return &Client{Server: strings.TrimRight(server, "/"), token: token, onToken: onToken,
 		hc:    &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		tries: 6, stall: time.Minute, chunk: 1 << 20,
@@ -182,6 +185,10 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte, hdr
 	}
 	for k, v := range hdr {
 		req.Header.Set(k, v)
+	}
+	if c.up != nil && body != nil && strings.HasPrefix(path, "/api/sync/upload/chunk") {
+		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(c.up.through(ctx, bytes.NewReader(body))), nil }
+		req.Body, _ = req.GetBody() // the length is already set, from the reader it replaces
 	}
 	res, err := c.hc.Do(req)
 	if err != nil {
@@ -419,7 +426,7 @@ func (c *Client) download(ctx context.Context, folder, name, rev, part string) e
 		default:
 			return retryAfter(res), readError(res, rd)
 		}
-		if _, err := io.Copy(f, rd); err != nil {
+		if _, err := io.Copy(f, c.down.through(ctx, rd)); err != nil {
 			return 0, err
 		}
 		return 0, f.Sync()

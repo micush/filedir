@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -64,6 +65,7 @@ type Progress struct {
 	Doing    string // "Uploading", "Downloading" or "Removing"
 	Name     string // inside the folder, with forward slashes
 	N, Total int
+	Also     int // other files on their way at the same time
 }
 
 // Syncer keeps one pair.
@@ -73,13 +75,18 @@ type Syncer struct {
 	StateFile    string // outside the synced folder
 	AllowDeletes bool
 	Name         string         // this computer, for the names of conflict copies
-	Progress     func(Progress) // if set, told of each file before it is taken up
+	Progress     func(Progress) // if set, told of each file as it is taken up, and of what is left when one is done
+	Parallel     int            // how many files are sent or fetched at once; under 2: one
 
 	st      state
 	ro      bool
 	ignore  []string
 	maxSize int64
 	res     Result
+	mu      sync.Mutex // guards st, res and the two below, when files move side by side
+	saved   time.Time
+	started int
+	running []Progress
 }
 
 // Setup makes the directory and its marker, once, when the pair is added.
@@ -291,7 +298,18 @@ func (s *Syncer) scan() (map[string]seen, map[string]bool, error) {
 	return here, blind, err
 }
 
-func (s *Syncer) skip(name, why string) { s.res.Skipped = append(s.res.Skipped, name+": "+why) }
+func (s *Syncer) skip(name, why string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.res.Skipped = append(s.res.Skipped, name+": "+why)
+}
+
+// count adds one to a number of the result.
+func (s *Syncer) count(n *int) {
+	s.mu.Lock()
+	*n++
+	s.mu.Unlock()
+}
 
 type action int
 
@@ -436,49 +454,143 @@ func (s *Syncer) Run(ctx context.Context) (Result, error) {
 		}
 		return false
 	})
-	total, n := 0, 0
+	err = s.carryOut(ctx, steps)
+	if serr := s.save(); serr != nil && err == nil {
+		err = serr
+	}
+	return s.res, err
+}
+
+// carryOut takes the steps: first what has to be done in order (folders, conflicts), then the files to send and fetch,
+// Parallel of them at once, and the removals last.  It ends at the first failure that leaves no point in going on.
+func (s *Syncer) carryOut(ctx context.Context, steps []step) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	total := 0
+	var before, moves, after []step
 	for _, st := range steps {
 		if s.doing(st) != "" {
 			total++
 		}
+		switch {
+		case st.act == actDeleteHere || st.act == actDeleteThere:
+			after = append(after, st)
+		case st.act == actDownload && st.there != revDir && st.here.Rev != revDir,
+			st.act == actUpload && st.here.Rev != revDir:
+			moves = append(moves, st)
+		default:
+			before = append(before, st)
+		}
 	}
-	last := time.Now()
+	s.saved, s.started, s.running = time.Now(), 0, nil
 	var firstErr error
-	for _, st := range steps {
+	fail := func(err error) {
+		s.mu.Lock()
+		if firstErr == nil {
+			firstErr = err
+		}
+		s.mu.Unlock()
+		stop() // the others break off; what they have fetched is kept for the next pass
+	}
+	failed := func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return firstErr != nil
+	}
+	one := func(st step) {
 		if ctx.Err() != nil {
-			firstErr = ctx.Err()
+			if !failed() {
+				fail(ctx.Err())
+			}
+			return
+		}
+		var doing *Progress
+		if d := s.doing(st); d != "" {
+			s.mu.Lock()
+			s.started++
+			doing = &Progress{Doing: d, Name: st.name, N: s.started, Total: total}
+			s.running = append(s.running, *doing)
+			s.tell()
+			s.mu.Unlock()
+		}
+		err := s.do(ctx, st)
+		s.mu.Lock()
+		if doing != nil {
+			for i, p := range s.running {
+				if p.Name == st.name {
+					s.running = append(s.running[:i], s.running[i+1:]...)
+					break
+				}
+			}
+			if len(s.running) > 0 {
+				s.tell()
+			}
+		}
+		if err == nil && time.Since(s.saved) > 5*time.Second {
+			s.saved = time.Now()
+			err = s.save()
+			if err != nil {
+				s.mu.Unlock()
+				fail(err)
+				return
+			}
+		}
+		s.mu.Unlock()
+		switch {
+		case err == nil:
+		case errors.Is(err, errMoved) || isConflict(err):
+			s.skip(st.name, "it changed meanwhile; the next pass takes it")
+		case errors.Is(err, ErrSignIn) || passing(err) || ctx.Err() != nil:
+			if !failed() { // else: broken off because another failed
+				fail(err) // the network or the sign-in: no point going on
+			}
+		default:
+			s.skip(st.name, err.Error())
+		}
+	}
+	for _, st := range before {
+		if failed() {
 			break
 		}
-		if d := s.doing(st); d != "" {
-			n++
-			if s.Progress != nil {
-				s.Progress(Progress{Doing: d, Name: st.name, N: n, Total: total})
-			}
-		}
-		if err := s.do(ctx, st); err != nil {
-			switch {
-			case errors.Is(err, errMoved) || isConflict(err):
-				s.skip(st.name, "it changed meanwhile; the next pass takes it")
-			case errors.Is(err, ErrSignIn) || passing(err):
-				firstErr = err // the network or the sign-in: no point going on
-			default:
-				s.skip(st.name, err.Error())
-			}
-			if firstErr != nil {
-				break
-			}
-		}
-		if time.Since(last) > 5*time.Second {
-			last = time.Now()
-			if err := s.save(); err != nil {
-				return s.res, err
-			}
-		}
+		one(st)
 	}
-	if err := s.save(); err != nil && firstErr == nil {
-		firstErr = err
+	work := make(chan step)
+	var wg sync.WaitGroup
+	for range max(1, min(s.Parallel, len(moves))) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for st := range work {
+				if !failed() {
+					one(st)
+				}
+			}
+		}()
 	}
-	return s.res, firstErr
+	for _, st := range moves {
+		if failed() {
+			break
+		}
+		work <- st
+	}
+	close(work)
+	wg.Wait()
+	for _, st := range after {
+		if failed() {
+			break
+		}
+		one(st)
+	}
+	return firstErr
+}
+
+// tell reports the file taken up last of those still on their way.  s.mu is held, so that reports come in order.
+func (s *Syncer) tell() {
+	if s.Progress != nil {
+		p := s.running[len(s.running)-1]
+		p.N, p.Also = s.started, len(s.running)-1
+		s.Progress(p)
+	}
 }
 
 func sortedKeys(m map[string]bool) []string {
@@ -604,6 +716,8 @@ func (s *Syncer) do(ctx context.Context, st step) error {
 	}
 	folder, remote := s.Pair.Folder, s.remoteName(st.name)
 	agree := func(v seen) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		if v.Rev == revNone {
 			delete(s.st.Base, st.name)
 		} else {
@@ -640,7 +754,7 @@ func (s *Syncer) do(ctx context.Context, st step) error {
 		} else if err := s.trash(st.name, p); err != nil {
 			return err
 		}
-		s.res.DeletedHere++
+		s.count(&s.res.DeletedHere)
 		agree(seen{})
 	case actDeleteThere:
 		if s.ro {
@@ -651,11 +765,14 @@ func (s *Syncer) do(ctx context.Context, st step) error {
 		if err != nil {
 			return err
 		}
-		s.res.DeletedThere++
+		s.count(&s.res.DeletedThere)
 		agree(seen{})
 	case actUpload:
 		base := st.there
-		if _, known := s.st.Remote[st.name]; !known {
+		s.mu.Lock()
+		_, known := s.st.Remote[st.name]
+		s.mu.Unlock()
+		if !known {
 			base = revNone
 		}
 		return s.give(ctx, st, p, base, agree)
@@ -717,7 +834,12 @@ func (s *Syncer) take(ctx context.Context, st step, p string, agree func(seen)) 
 	if len(st.there) != 64 || strings.Trim(st.there, "0123456789abcdef") != "" {
 		return errors.New("the server sent something that is not a revision")
 	}
-	part := filepath.Join(tmp, st.there+".part")
+	// named for the file as well as for what is in it: two files that are alike may be on their way at once
+	id, _, err := revOfReader(strings.NewReader(st.name), 0)
+	if err != nil {
+		return err
+	}
+	part := filepath.Join(tmp, st.there+"-"+id[:16]+".part")
 	if err := s.Client.download(ctx, s.Pair.Folder, s.remoteName(st.name), st.there, part); err != nil {
 		return err
 	}
@@ -744,7 +866,7 @@ func (s *Syncer) take(ctx context.Context, st step, p string, agree func(seen)) 
 	if err != nil {
 		return local(err)
 	}
-	s.res.Down++
+	s.count(&s.res.Down)
 	agree(seen{st.there, info.Size(), info.ModTime().UnixNano()})
 	return nil
 }
@@ -772,7 +894,7 @@ func (s *Syncer) give(ctx context.Context, st step, p, base string, agree func(s
 	if err := s.Client.upload(ctx, s.Pair.Folder, s.remoteName(st.name), p, st.here.Size, base, st.here.Rev); err != nil {
 		return err
 	}
-	s.res.Up++
+	s.count(&s.res.Up)
 	agree(st.here)
 	return nil
 }
