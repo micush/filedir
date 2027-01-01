@@ -45,6 +45,9 @@ func (u *UI) paint(draw func(*UI), w, h int) {
 		u.again = false
 		u.frame(draw, w, h)
 		// what nobody took is gone
+		if !u.held {
+			u.drag = "" // its part is no longer drawn, or it would have let go itself
+		}
 		u.clicked, u.key, u.paste, u.wheel = false, nil, "", 0
 		if !u.again {
 			break

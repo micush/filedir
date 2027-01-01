@@ -130,3 +130,62 @@ func TestDisplay(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+// A scrolling part is moved by dragging its bar, and a page at a time by clicking above or below it.
+func TestScrollBar(t *testing.T) {
+	u := fonts(t)
+	r := Rect{0, 0, 200, 200}
+	draw := func(u *UI) {
+		_, end := u.Scroll("list", r)
+		end(r.Y - u.scroll["list"] + 1000) // 1000 of content in 200: the bar is 40 long, and 160 is left to move it in
+	}
+	show := func() { u.paint(draw, 400, 300) }
+	at := func(x, y int) { u.mouse = image.Pt(x, y) }
+	press := func(x, y int) { at(x, y); u.down, u.held = u.mouse, true; show() }
+	release := func() { u.held, u.clicked = false, true; show() }
+	want := func(what string, n int) {
+		t.Helper()
+		if u.scroll["list"] != n {
+			t.Fatalf("%s: at %d, want %d", what, u.scroll["list"], n)
+		}
+	}
+
+	press(192, 10) // on the bar, a little left of what is drawn
+	at(192, 90)    // half of the way
+	show()
+	want("dragged", 400)
+	at(20, 1000) // off to the side and past the end: still held
+	show()
+	want("past the end", 800)
+	at(195, -50)
+	show()
+	want("past the start", 0)
+	at(-1, -1) // the mouse left the window
+	show()
+	want("left the window", 0)
+	at(192, 90)
+	show()
+	at(-1, -1)
+	show()
+	want("left the window while dragging", 400)
+	at(192, 10)
+	show()
+	release()
+	at(195, 100)
+	show()
+	want("let go", 0)
+
+	press(195, 150) // below the bar
+	want("pressed only", 0)
+	release()
+	want("page down", 152)
+	press(195, 5) // above it
+	release()
+	want("page up", 0)
+
+	press(100, 100) // in the list, not on the bar
+	at(100, 180)
+	show()
+	release()
+	want("a drag elsewhere", 0)
+}

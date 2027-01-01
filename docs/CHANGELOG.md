@@ -1,5 +1,19 @@
 # Changelog
 
+## [v173] - 2027-01-01 — Sync client: the scroll bars can be used
+
+### Fixed
+- The scroll bars in the sync client's window only showed the position. They can now be dragged, and a click above or
+  below one moves a page. The strip that takes the mouse is wider than the bar, which looks as before. All platforms.
+
+### Verified
+- TestScrollBar (drag, both ends, the mouse leaving the window, page up and down, a drag that starts elsewhere).
+- gofmt, vet, race tests (without filesync/blake3 on arm64), TestSoakConverges, CGO-free tests, the cross-builds,
+  the legacy builds.
+
+### Not verified
+- Dragging with a real mouse on Windows and macOS.
+
 ## [v172] - 2027-01-01 — Windows sync client: v171 synced nothing
 
 ### Fixed

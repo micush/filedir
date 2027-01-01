@@ -66,6 +66,8 @@ type UI struct {
 	Copy     func(string)
 	outer    image.Rectangle
 	scrolled string
+	drag     string // the scrolling part whose bar is held
+	grab     int    // how far down the bar it was taken hold of, in pixels
 }
 
 func (u *UI) px(v int) int { return int(math.Round(float64(v) * u.Scale)) }
@@ -407,17 +409,57 @@ func (u *UI) Scroll(id string, r Rect) (y int, end func(bottom int)) {
 			now += u.wheel * 48
 			u.wheel = 0
 		}
+		if most > 0 {
+			now = u.scrollBar(id, r, max(0, min(now, most)), most, height)
+		}
 		now = max(0, min(now, most))
 		if now != u.scroll[id] {
 			u.scroll[id] = now
 			u.used()
 		}
 		if most > 0 {
-			bar := max(24, r.H*r.H/height)
-			u.Round(Rect{r.X + r.W - 7, r.Y + (r.H-bar)*now/most, 4, bar}, 2, mix(u.T.Dim, u.T.Back, 0.4))
+			u.Round(thumb(r, now, most, height), 2, mix(u.T.Dim, u.T.Back, 0.4))
 		}
 		u.c.clip = old
 	}
+}
+
+// thumb is where the bar of a scrolling part stands, when it has moved now of most and holds height.
+func thumb(r Rect, now, most, height int) Rect {
+	bar := max(24, r.H*r.H/height)
+	return Rect{r.X + r.W - 7, r.Y + (r.H-bar)*now/most, 4, bar}
+}
+
+// scrollBar lets the mouse move a scrolling part by its bar: dragged, or a page at a time by a click above or below it.
+// It is taken hold of over a strip wider than it is drawn.  What is returned is how far the part is then moved.
+func (u *UI) scrollBar(id string, r Rect, now, most, height int) int {
+	strip := u.rect(Rect{r.X + r.W - 12, r.Y, 12, r.H})
+	track, at := u.rect(r), u.rect(thumb(r, now, most, height))
+	taken := u.down.In(strip) && u.down.In(u.c.clip)
+	if u.drag == "" && u.held && taken && u.down.Y >= at.Min.Y && u.down.Y < at.Max.Y {
+		u.drag, u.grab = id, u.down.Y-at.Min.Y
+	}
+	switch {
+	case u.drag == id:
+		// (-1,-1): Linux and Windows say the mouse left the window; the bar stays until it is seen again
+		if room := track.Dy() - at.Dy(); room > 0 && u.mouse != (image.Point{X: -1, Y: -1}) {
+			top := max(0, min(u.mouse.Y-u.grab-track.Min.Y, room))
+			now = (top*most + room/2) / room
+		}
+		if !u.held { // let go: that was no click on anything else
+			u.drag, u.clicked = "", false
+		}
+	case u.clicked && taken && u.over(strip):
+		page := max(48, r.H-48) // some of what was seen stays in sight
+		switch {
+		case u.mouse.Y < at.Min.Y:
+			now -= page
+		case u.mouse.Y >= at.Max.Y:
+			now += page
+		}
+		u.clicked = false
+	}
+	return now
 }
 
 // Escape says whether Escape was pressed, and takes the key.
