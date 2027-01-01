@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -30,8 +31,10 @@ const (
 )
 
 type view struct {
-	exclude  map[string]string // what is typed and not yet saved, by directory
-	rates    [2]string         // the speed limits as typed: up, down
+	browser  bool               // the sign-in under way is through the browser
+	cancel   context.CancelFunc // gives that up
+	exclude  map[string]string  // what is typed and not yet saved, by directory
+	rates    [2]string          // the speed limits as typed: up, down
 	ratesSet bool
 	a        *app
 	mu       sync.Mutex
@@ -811,7 +814,10 @@ func (v *view) accountTab(u *window.UI, y, w int) int {
 		return v.failed(u, 20, y+190, w, v.problem)
 	}
 
-	height := 292
+	height := 308
+	if v.busy != "" && v.browser {
+		height += 18 // what to do in the browser
+	}
 	if v.trust != nil {
 		height += 156
 	}
@@ -831,6 +837,12 @@ func (v *view) accountTab(u *window.UI, y, w int) int {
 		value           *string
 		secret          bool
 	}{{"server", "Server address", "files.example.com", &v.server, false}, {"user", "User name", "", &v.user, false}, {"secret", "Password", "", &v.secret, true}} {
+		// an e-mail address is a single sign-on account: there is no password to type
+		if f.secret && sso(v.user) {
+			u.Text(x, y, "Opens your browser to sign in.", 13, false, u.T.Text)
+			y += 64
+			continue
+		}
 		u.Text(x, y, f.label, 13, false, u.T.Dim)
 		changed, entered := u.Field(f.id, window.Rect{X: x, Y: y + 20, W: iw, H: 34}, f.value, f.hint, f.secret)
 		if changed && f.id == "server" {
@@ -863,12 +875,30 @@ func (v *view) accountTab(u *window.UI, y, w int) int {
 	if v.busy != "" {
 		label = v.busy
 	}
-	click := v.trust == nil && u.Button("submit", window.Rect{X: x, Y: y + 4, W: max(u.ButtonWidth(label), 110), H: 34}, label, window.Primary, v.busy == "")
-	if click || enter || accept {
-		v.submit(accept)
+	// while the browser is waited for, the button gives up
+	waiting := v.busy != "" && v.browser
+	style := window.Primary
+	if waiting {
+		label, style = "Cancel", window.Normal
 	}
-	return y + 54
+	click := (v.trust == nil || waiting) && u.Button("submit", window.Rect{X: x, Y: y + 4, W: max(u.ButtonWidth(label), 110), H: 34}, label, style, v.busy == "" || waiting)
+	if waiting {
+		u.Text(x, y+46, "Finish signing in in your browser.", 13, false, u.T.Dim)
+	}
+	switch {
+	case click && waiting:
+		v.cancel()
+	case (click || enter) && v.busy == "":
+		v.browser = sso(v.user)
+		v.submit(false)
+	case accept:
+		v.submit(true)
+	}
+	return y + 70
 }
+
+// sso says whether the user name is that of a single sign-on account.
+func sso(user string) bool { return strings.ContainsRune(user, '@') }
 
 // submit signs in with what is in the fields; accept: the certificate shown is trusted.
 func (v *view) submit(accept bool) {
@@ -879,7 +909,7 @@ func (v *view) submit(accept bool) {
 	case err != nil:
 		v.problem = err.Error()
 		return
-	case user == "" || secret == "":
+	case !v.browser && (user == "" || secret == ""):
 		v.problem = "Enter your user name and password."
 		return
 	}
@@ -895,8 +925,15 @@ func (v *view) submit(accept bool) {
 		}
 		opt = &o
 	}
-	v.run("Signing in…", func() func() {
-		ctx, cancel := context.WithTimeout(a.ctx, time.Minute)
+	browser, what := v.browser, "Signing in…"
+	limit := time.Minute
+	if browser {
+		limit = 5 * time.Minute
+	}
+	// made here, so that Cancel has it at once
+	ctx, cancel := context.WithTimeout(a.ctx, limit)
+	v.cancel = cancel
+	v.run(what, func() func() {
 		defer cancel()
 		if opt == nil {
 			c, err := a.checkServer(ctx, server)
@@ -908,7 +945,16 @@ func (v *view) submit(accept bool) {
 			}
 			opt = &c.opt
 		}
-		readOnly, err := a.signIn(ctx, server, user, secret, *opt)
+		var readOnly bool
+		var err error
+		if browser {
+			readOnly, err = a.signInBrowser(ctx, server, *opt)
+		} else {
+			readOnly, err = a.signIn(ctx, server, user, secret, *opt)
+		}
+		if errors.Is(err, engine.ErrNoSSO) {
+			err = errors.New("This server has no single sign-on.")
+		}
 		return func() {
 			if !a.signedIn() {
 				v.fail(err)

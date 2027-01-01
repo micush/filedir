@@ -581,6 +581,10 @@ func (c LDAPConfig) LdapFind(user, password string, checkPassword bool) *LdapOut
 		o.Step("the user name is not usable")
 		return o
 	}
+	if strings.ContainsRune(name, '@') {
+		o.Step("a name with @ is a single sign-on account; sign in to the directory with the account name")
+		return o
+	}
 	if checkPassword && password == "" {
 		o.Step("an empty password is never accepted")
 		return o
@@ -612,7 +616,7 @@ func (c LDAPConfig) LdapFind(user, password string, checkPassword bool) *LdapOut
 		passwordDone = true
 	}
 	es, err := lc.search(c.LDAPBaseDN, ldapScopeSub,
-		fAnd(fEq("objectClass", "user"), fNot(fEq("objectClass", "computer")), fOr(fEq("sAMAccountName", name), fEq("userPrincipalName", name))),
+		fAnd(fEq("objectClass", "user"), fNot(fEq("objectClass", "computer")), fEq("sAMAccountName", name)),
 		[]string{"userAccountControl", "sAMAccountName", "userPrincipalName"}, 3)
 	if err != nil {
 		o.Failed = true

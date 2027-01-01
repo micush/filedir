@@ -935,6 +935,8 @@ func (w *WebServer) verifyCreds(site, user, pass string, pol *core.WebConfig) (r
 	switch {
 	case !validUsername(user) || pass == "":
 		reason = "malformed credentials"
+	case strings.ContainsRune(user, '@'): // an e-mail address is a single sign-on account, which has no password here
+		reason = "a name with @ signs in by single sign-on, not with a password"
 	default:
 		granted := false
 		if site == core.SiteFiles {

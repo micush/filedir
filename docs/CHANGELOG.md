@@ -1,5 +1,34 @@
 # Changelog
 
+## [v177] - 2027-01-01 — single sign-on accounts in FileDirector Sync; a name with @ is single sign-on only
+
+### Added
+- FileDirector Sync: a user name with `@` signs in through the browser, with no password box. Google, Microsoft and
+  other OpenID Connect accounts on the SSO user list can sync. The command is `login --user name@example.com`. The
+  server gives a one-time code to the program over the loopback address, bound to a secret only the program has. The
+  provider needs no new setting.
+- Server: `/api/sync/providers`, `/api/sync/sso`, `/api/sync/sso/start`, `/api/sync/sso/token`. Single sign-on tokens
+  are signed with a key of their own, are not renewed and end after 30 days. Upgrade every node before signing in.
+
+### Changed
+- **A password is no longer accepted for any name with `@`**, on the sync client, files site, WebDAV and admin page,
+  whether or not single sign-on is set up. This covers host accounts written that way (sssd).
+- **Active Directory: sign-in by user principal name (`user@domain`) is gone.** People use the account name
+  (`sAMAccountName`) or `DOMAIN\name`. Anyone signed in under a `@` name has to sign in again.
+
+### Verified
+- A test with the real client code, a stand-in identity provider and the test as the browser (`TestSyncSSO`):
+  full and read-only accounts; refused: an account not on the list, a code without its secret, a code or an altered
+  token used as a token, another state, a bad port; an account taken off the list stops. The 30-day end.
+- A `@` name is refused with a password, by the host-account and directory paths (stand-in directory).
+- The sign-in screen, drawn to an image on Linux.
+- gofmt, vet, race tests (without filesync/blake3 on arm64), TestSoakConverges, CGO-free tests, the cross-builds,
+  the legacy builds.
+
+### Not verified
+- A real Active Directory, a real identity provider, a real browser (with a self-signed certificate too), and opening
+  the browser on Linux, Windows and macOS.
+
 ## [v176] - 2027-01-01 — a sync client's look no longer costs the server a count of all its files
 
 ### Fixed

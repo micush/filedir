@@ -47,10 +47,14 @@ type syncClaims struct {
 	// syncRecheck, is not renewed, and carries what the sign-in found (RO).
 	NoBind bool `json:"n,omitempty"`
 	RO     bool `json:"r,omitempty"`
+	// SSO is the single sign-on provider that vouched for User, an e-mail address; "" for a password sign-in.
+	SSO string `json:"s,omitempty"`
 }
 
-func syncSign(key []byte, c syncClaims) string {
-	b, _ := json.Marshal(c)
+func syncSign(key []byte, c syncClaims) string { return syncSignAny(key, c) }
+
+func syncSignAny(key []byte, v any) string {
+	b, _ := json.Marshal(v)
 	body := base64.RawURLEncoding.EncodeToString(b)
 	m := hmac.New(sha256.New, key)
 	m.Write([]byte(body))
@@ -58,21 +62,26 @@ func syncSign(key []byte, c syncClaims) string {
 }
 
 func syncOpen(key []byte, tok string, now time.Time) (c syncClaims, ok bool) {
+	if !syncOpenAny(key, tok, &c) || c.User == "" || now.Unix() > c.Exp {
+		return syncClaims{}, false
+	}
+	return c, true
+}
+
+// syncOpenAny reads what syncSignAny made with key, into v.
+func syncOpenAny(key []byte, tok string, v any) bool {
 	body, sig, found := strings.Cut(tok, ".")
 	got, err := base64.RawURLEncoding.DecodeString(sig)
 	if !found || err != nil || len(key) == 0 {
-		return c, false
+		return false
 	}
 	m := hmac.New(sha256.New, key)
 	m.Write([]byte(body))
 	if !hmac.Equal(got, m.Sum(nil)) {
-		return c, false
+		return false
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(body)
-	if err != nil || json.Unmarshal(raw, &c) != nil || c.User == "" || now.Unix() > c.Exp {
-		return syncClaims{}, false
-	}
-	return c, true
+	return err == nil && json.Unmarshal(raw, v) == nil
 }
 
 // syncAccess remembers for a minute what an account may do, so that a client's many requests do not each ask.
@@ -95,7 +104,7 @@ func (a *syncAccess) clear() {
 // syncLevelOf looks an account up again: the groups, and for an account of this machine whether it was locked, has
 // expired, or had its password changed since the sign-in (to the day: that is all the system records).
 func (w *WebServer) syncLevelOf(c syncClaims) (ok, ro bool) {
-	key := c.User + "\x00" + strconv.FormatInt(c.Born, 10) + "\x00" + strconv.FormatBool(c.LDAP) + strconv.FormatBool(c.NoBind) + strconv.FormatBool(c.RO)
+	key := c.User + "\x00" + strconv.FormatInt(c.Born, 10) + "\x00" + strconv.FormatBool(c.LDAP) + strconv.FormatBool(c.NoBind) + strconv.FormatBool(c.RO) + "\x00" + c.SSO
 	w.syncSeen.mu.Lock()
 	l, have := w.syncSeen.m[key]
 	w.syncSeen.mu.Unlock()
@@ -103,7 +112,9 @@ func (w *WebServer) syncLevelOf(c syncClaims) (ok, ro bool) {
 		return l.ok, l.ro
 	}
 	pol := w.Policy.Load()
-	if c.LDAP {
+	if c.SSO != "" { // never a local account, whatever the address looks like
+		ok, ro = w.ssoAllowed(c.User, c.SSO)
+	} else if c.LDAP {
 		if lc := pol.LdapFor(core.SiteFiles); lc.Enabled() && lc.HasBind() {
 			o := lc.LdapFind(c.User, "", false)
 			ok, ro = o.OK && !o.Failed, o.ReadOnly
@@ -161,6 +172,11 @@ func (w *WebServer) syncAuth(rw http.ResponseWriter, r *http.Request) (syncWho, 
 	key := w.LinkKey(syncKeyContext)
 	now := time.Now()
 	c, ok := syncOpen(key, tok, now)
+	ok = ok && c.SSO == ""
+	if !ok {
+		c, ok = syncOpen(w.LinkKey(syncSSOKeyContext), tok, now)
+		ok = ok && c.SSO != ""
+	}
 	var ro bool
 	if has && ok && !w.syncIsRevoked(c.User, c.Device, c.Born) {
 		ok, ro = w.syncLevelOf(c)
@@ -172,7 +188,7 @@ func (w *WebServer) syncAuth(rw http.ResponseWriter, r *http.Request) (syncWho, 
 		core.JsonError(rw, http.StatusUnauthorized, "sign in")
 		return syncWho{}, false
 	}
-	if !c.NoBind && now.Unix()-c.Issued > int64(syncRenew/time.Second) {
+	if !c.NoBind && c.SSO == "" && now.Unix()-c.Issued > int64(syncRenew/time.Second) {
 		n := c
 		n.Issued, n.Exp = now.Unix(), now.Add(syncIdle).Unix()
 		rw.Header().Set(syncTokenHdr, syncSign(key, n))
@@ -182,6 +198,10 @@ func (w *WebServer) syncAuth(rw http.ResponseWriter, r *http.Request) (syncWho, 
 
 func (w *WebServer) syncRoutes(mux *http.ServeMux, on func(http.Handler) http.Handler) {
 	mux.Handle("POST /api/sync/token", on(http.HandlerFunc(w.handleSyncToken)))
+	mux.Handle("GET /api/sync/providers", on(http.HandlerFunc(w.handleSyncProviders)))
+	mux.Handle("GET /api/sync/sso", on(http.HandlerFunc(w.handleSyncSSOPage)))
+	mux.Handle("GET /api/sync/sso/start", on(http.HandlerFunc(w.handleSyncSSOStart)))
+	mux.Handle("POST /api/sync/sso/token", on(http.HandlerFunc(w.handleSyncSSOToken)))
 	handle := func(pattern string, write bool, h func(http.ResponseWriter, *http.Request, syncWho)) {
 		mux.Handle(pattern, on(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 			who, ok := w.syncAuth(rw, r)

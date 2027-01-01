@@ -295,8 +295,8 @@ func TestLDAPFind(t *testing.T) {
 		ok, ro   bool
 	}{
 		{"alice", "alicepw", true, false},
-		{"EXAMPLE\\alice", "alicepw", true, false}, // DOMAIN\name
-		{"alice@example.lan", "alicepw", true, false},
+		{"EXAMPLE\\alice", "alicepw", true, false},     // DOMAIN\name
+		{"alice@example.lan", "alicepw", false, false}, // with @: single sign-on, never a password
 		{"ALICE", "alicepw", true, false},
 		{"bob", "bobpw", true, true},
 		{"erin", "erinpw", true, false},
@@ -389,7 +389,7 @@ func TestLDAPNoServiceAccount(t *testing.T) {
 	}{
 		{"alice", "alicepw", true, false},
 		{"EXAMPLE\\alice", "alicepw", true, false},
-		{"alice@example.lan", "alicepw", true, false},
+		{"alice@example.lan", "alicepw", false, false}, // with @: single sign-on, never a password
 		{"bob", "bobpw", true, true},
 		{"erin", "erinpw", true, false},
 		{"alice", "wrong", false, false},

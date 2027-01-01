@@ -40,6 +40,7 @@ type ssoJWKS struct {
 type ssoPending struct {
 	provider, nonce, verifier, redirect string
 	created                             time.Time
+	sync                                *syncSSOAsk // a sync client's sign-in, not a web session
 }
 
 type ssoState struct {
@@ -294,6 +295,10 @@ func (w *WebServer) handleSSOStart(rw http.ResponseWriter, r *http.Request) {
 // ssoStart is the start of a sign-in to one site.  The files site's address to come back to is its own host (the gateway address or name
 // the person is using), which has to be one of the redirect addresses at the provider: https://<that host>/api/sso/callback.
 func (w *WebServer) ssoStart(rw http.ResponseWriter, r *http.Request, site string) {
+	w.ssoBegin(rw, r, site, nil)
+}
+
+func (w *WebServer) ssoBegin(rw http.ResponseWriter, r *http.Request, site string, sync *syncSSOAsk) {
 	cfg := w.SsoCfg()
 	p := cfg.Provider(r.URL.Query().Get("p"))
 	if p == nil {
@@ -324,7 +329,7 @@ func (w *WebServer) ssoStart(rw http.ResponseWriter, r *http.Request, site strin
 		core.JsonError(rw, http.StatusServiceUnavailable, "Too many sign-ins at once; try again in a moment.")
 		return
 	}
-	w.sso.pending[SessKey(state)] = &ssoPending{provider: p.Id, nonce: nonce, verifier: verifier, redirect: redirect, created: now}
+	w.sso.pending[SessKey(state)] = &ssoPending{provider: p.Id, nonce: nonce, verifier: verifier, redirect: redirect, created: now, sync: sync}
 	w.sso.mu.Unlock()
 	ch := sha256.Sum256([]byte(verifier))
 	q := url.Values{
@@ -432,6 +437,14 @@ func (w *WebServer) ssoCallback(rw http.ResponseWriter, r *http.Request, site st
 	if !ok {
 		core.Warnf("web: single sign-on with %s: %q from %s is not on the list of users", p.Title, email, ip)
 		ssoFail(rw, r, email+" is not allowed to use this console.")
+		return
+	}
+	if pd.sync != nil {
+		if site != core.SiteFiles {
+			ssoFail(rw, r, "That sign-in was not started here.")
+			return
+		}
+		w.syncSSOReturn(rw, r, pd.sync, email, p.Id, ip)
 		return
 	}
 	now := time.Now()

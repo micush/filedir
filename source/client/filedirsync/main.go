@@ -20,6 +20,7 @@ import (
 
 const usage = `filedir-sync [--dir DIR] COMMAND
   login --server https://HOST --user NAME [--insecure]   sign in (the password is read from standard input)
+  login --server URL --user name@example.com            single sign-on, through the browser
   folders                                               list the server's folders
   add --folder ID [--sub PATH] --local DIR              sync a folder, or a subfolder of it, to DIR
        [--exclude "PATTERN, …"]                           leaving these out
@@ -112,6 +113,26 @@ func run(ctx context.Context, args []string) error {
 		}
 		cfg.Server, cfg.User, cfg.TLS = *server, *user, opt
 		host, _ := os.Hostname()
+		if strings.ContainsRune(*user, '@') {
+			client := cfg.Client()
+			wait, stop := context.WithTimeout(ctx, 5*time.Minute)
+			defer stop()
+			name, ro, err := client.SignInBrowser(wait, host, func(address string) error {
+				fmt.Println("Sign in at this address, in a browser on this computer:\n\n  " + address + "\n")
+				engine.OpenBrowser(address) // the address is shown in case this does nothing
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			cfg.User = name
+			if ro {
+				fmt.Println("Signed in as " + name + ". This account can only read.")
+			} else {
+				fmt.Println("Signed in as " + name + ".")
+			}
+			return cfg.Save()
+		}
 		echo(false) // Windows has no stty: the password shows there as it is typed
 		password := line("Password: ")
 		echo(true)

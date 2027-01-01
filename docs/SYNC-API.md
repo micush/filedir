@@ -4,9 +4,9 @@ For a program that keeps a folder on a person's computer the same as a filedir f
 
 ## Signing in
 
-`POST /api/sync/token` with `{"username", "password", "device"}` answers `{"data": {"token", "user", "read_only"}}`. Send the token as `Authorization: Bearer <token>` from then on and do not keep the password (unless `recheck_seconds` says otherwise, below). When an answer has an `X-Filedir-Token` header, keep that token instead of the old one. `401` means sign in again.
+`POST /api/sync/token` with `{"username", "password", "device"}` answers `{"data": {"token", "user", "read_only"}}`. A name with `@` is a single sign-on account and is refused here. Send the token as `Authorization: Bearer <token>` from then on and do not keep the password (unless `recheck_seconds` says otherwise, below). When an answer has an `X-Filedir-Token` header, keep that token instead of the old one. `401` means sign in again.
 
-The same accounts and groups as the Files page; no SSO. A directory (LDAP) account works with or without a directory service account. Without one the server cannot ask the directory about the account later, so the answer to the sign-in also has `recheck_seconds` (four hours): the token is not renewed and stops working after that, and the program signs in again with the password to go on. A program that cannot keep the password safely asks the person again. A token ends:
+The same accounts and groups as the Files page; single sign-on accounts sign in through a browser (below). A directory (LDAP) account works with or without a directory service account. Without one the server cannot ask the directory about the account later, so the answer to the sign-in also has `recheck_seconds` (four hours): the token is not renewed and stops working after that, and the program signs in again with the password to go on. A program that cannot keep the password safely asks the person again. A token ends:
 
 - after 90 days without use (four hours after the sign-in where `recheck_seconds` was given);
 - at `POST /api/sync/signout`;
@@ -15,6 +15,17 @@ The same accounts and groups as the Files page; no SSO. A directory (LDAP) accou
 - within a minute of the account leaving the files groups.
 
 A password changed only in a directory does not end it.
+
+### Single sign-on
+
+For a program on the same computer as the person's browser:
+
+1. `GET /api/sync/providers` answers `{"data": {"providers": [names]}}`.
+2. The program listens on `127.0.0.1:PORT`, makes a random `verifier` and `state`, and opens `/api/sync/sso?port=PORT&challenge=C&state=S&device=NAME` in the browser, where `C` is the unpadded base64url SHA-256 of `verifier`.
+3. After the person signs in, the browser is sent to `http://127.0.0.1:PORT/?code=…&state=S`.
+4. `POST /api/sync/sso/token` with `{"code", "verifier", "device"}` answers as `/api/sync/token` does. The code lasts two minutes.
+
+The provider needs the same redirect address as for the files site, `https://<host>/api/sso/callback`. Who may sign in, and whether read-only, is the SSO user list. Such a token is not renewed and ends 30 days after the sign-in, since the server cannot ask the provider about the account; it also ends at sign-out, and within a minute of the person leaving the list.
 
 ## Revision
 

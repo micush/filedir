@@ -143,7 +143,7 @@ Several nodes can share a gateway VIP (see below), and you can manage the whole 
 
 FileDirector Sync keeps folders on a computer the same as folders, or subfolders, on filedir. You choose what to sync. New, changed, renamed and deleted files go both ways, without being asked about, and any account that may sign in to the files site can use it (a read-only account only receives). It is written in Go with nothing outside the standard library, so each build is one program that needs nothing installed.
 
-It talks to port 443 on a gateway address. Enter the server, your name and password. A directory (LDAP or Active Directory) account works. If the certificate is not one the computer knows, such as a self-signed one, it is shown to you; accept it and only that certificate is trusted from then on.
+It talks to port 443 on a gateway address. Enter the server, your name and password. A local or directory (LDAP or Active Directory) account works. A user name with `@` is a single sign-on account (Google, Microsoft or another OpenID Connect provider): enter the e-mail address and press **Sign in**, and the browser opens. There is no password box for such a name. The browser shows its own warning for a self-signed certificate. A browser sign-in lasts 30 days, then you are asked to sign in again. A password is never accepted for a name with `@`, here or on the web pages. If the certificate is not one the computer knows, such as a self-signed one, it is shown to you; accept it and only that certificate is trusted from then on.
 
 ### Install
 
@@ -212,7 +212,7 @@ go build -o filedir-sync ./client/filedirsync     # in source/; set GOOS for win
 ./filedir-sync watch
 ```
 
-Also `sync` (one pass), `exclude`, `remove`, `logout` and `version`. `add --sub PATH` syncs one subfolder. `login --insecure` switches the certificate check off, which lets anyone who can intercept the connection read the password. The API is described in [docs/SYNC-API.md](docs/SYNC-API.md).
+With a single sign-on account, `login --server https://files.example.com --user name@example.com` opens the browser (it has to be on the same computer). Also `sync` (one pass), `exclude`, `remove`, `logout` and `version`. `add --sub PATH` syncs one subfolder. `login --insecure` switches the certificate check off, which lets anyone who can intercept the connection read the password. The API is described in [docs/SYNC-API.md](docs/SYNC-API.md).
 
 ### Build the apps
 

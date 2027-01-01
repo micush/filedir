@@ -423,6 +423,25 @@ func (a *app) signIn(ctx context.Context, server, user, secret string, opt engin
 	if readOnly, err = client.SignIn(ctx, user, secret, host); err != nil {
 		return false, err
 	}
+	return readOnly, a.signedInAs(client, server, user, secret, opt)
+}
+
+// signInBrowser is signIn with a single sign-on account, through the web browser.
+func (a *app) signInBrowser(ctx context.Context, server string, opt engine.TLSOptions) (readOnly bool, err error) {
+	client := engine.NewClient(server, "", opt, nil)
+	host, _ := os.Hostname()
+	user, readOnly, err := client.SignInBrowser(ctx, host, openBrowser)
+	if err != nil {
+		return false, err
+	}
+	return readOnly, a.signedInAs(client, server, user, "", opt)
+}
+
+// openBrowser is a variable so that tests can stand in for the person.
+var openBrowser = engine.OpenBrowser
+
+// signedInAs keeps a sign-in that client has just made.
+func (a *app) signedInAs(client *engine.Client, server, user, secret string, opt engine.TLSOptions) (err error) {
 	resume := a.stopPass()
 	defer a.refresh()
 	defer a.poke()
@@ -449,10 +468,10 @@ func (a *app) signIn(ctx context.Context, server, user, secret string, opt engin
 		a.pw.drop()
 	}
 	if err != nil {
-		return readOnly, fmt.Errorf("the settings cannot be saved: %w", err)
+		return fmt.Errorf("the settings cannot be saved: %w", err)
 	}
 	a.note("Signed in as " + user)
-	return readOnly, nil
+	return nil
 }
 
 func (a *app) signOut() error {
