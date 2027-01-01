@@ -1,5 +1,21 @@
 # Changelog
 
+## [v176] - 2027-01-01 — a sync client's look no longer costs the server a count of all its files
+
+### Fixed
+- `/api/sync/folders`, which a sync client asks at every look, made the whole folder status to get the folders' names:
+  every file of every folder was counted each time (about 50 ms at 100,000 files on a 2-core machine), which limited how
+  many clients a server could take. It now lists the open folders only. Server only; the clients are unchanged.
+
+### Verified
+- A throwaway load test, 50 askers at once on 2 arm64 cores (which also ran the askers): folder lists per second were
+  397 at 10,000 files and 40 at 100,000 before, about 30,000 at 100, 10,000 and 100,000 files after.
+- gofmt, vet, race tests (without filesync/blake3 on arm64), TestSoakConverges, CGO-free tests, the cross-builds,
+  the legacy builds.
+
+### Not verified
+- Many real clients, each with a connection of its own.
+
 ## [v175] - 2027-01-01 — a computer can leave files out of a synced folder
 
 ### Added

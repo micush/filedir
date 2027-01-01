@@ -315,12 +315,9 @@ func (w *WebServer) handleSyncFolders(rw http.ResponseWriter, r *http.Request, w
 		return
 	}
 	list := []map[string]any{}
-	for _, st := range files.FdSvc.Status().Folders {
-		f := files.FdSvc.Get(st.ID)
-		if f == nil || f.F == nil {
-			continue
-		}
-		list = append(list, map[string]any{"id": st.ID, "ignore": f.Cfg.Ignore, "max_file_mb": f.Cfg.MaxFileMB})
+	// every client asks at every look, so this must not count the files, as Status does
+	for _, f := range files.FdSvc.Open() {
+		list = append(list, map[string]any{"id": f.Cfg.ID, "ignore": f.Cfg.Ignore, "max_file_mb": f.Cfg.MaxFileMB})
 	}
 	// put: this server takes a small file in one request; gzip: and files compressed
 	syncOK(rw, map[string]any{"folders": list, "user": who.claims.User, "read_only": who.ro, "put": true, "gzip": true, "version": core.Version()})

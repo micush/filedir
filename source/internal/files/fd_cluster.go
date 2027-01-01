@@ -184,6 +184,18 @@ func (s *FdService) list() []*FdFolder {
 	return out
 }
 
+// Open gives the folders that are open on this node, sorted by ID.  Unlike Status it counts nothing, so what it costs
+// does not grow with the files.
+func (s *FdService) Open() []*FdFolder {
+	var out []*FdFolder
+	for _, f := range s.list() {
+		if f.F != nil {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 // reconcile opens the folders the configuration names and closes the ones it no longer does (or that are paused, or moved).
 func (s *FdService) Reconcile() {
 	FdSetLimits(s.config())
