@@ -1,0 +1,57 @@
+#include "textflag.h"
+
+// Called as a C function with R0 pointing at a frame: loads the registers and the stack as the frame says, calls the
+// function, and stores what came back.
+TEXT callFrame<>(SB),NOSPLIT|NOFRAME,$0-0
+	SUB	$96, RSP
+	STP	(R29, R30), 64(RSP)
+	STP	(R19, R20), 80(RSP)
+	ADD	$64, RSP, R29
+	MOVD	R0, R19
+	MOVD	136(R19), R9
+	MOVD	R9, 0(RSP)
+	MOVD	144(R19), R9
+	MOVD	R9, 8(RSP)
+	MOVD	152(R19), R9
+	MOVD	R9, 16(RSP)
+	MOVD	160(R19), R9
+	MOVD	R9, 24(RSP)
+	MOVD	168(R19), R9
+	MOVD	R9, 32(RSP)
+	MOVD	176(R19), R9
+	MOVD	R9, 40(RSP)
+	MOVD	184(R19), R9
+	MOVD	R9, 48(RSP)
+	MOVD	192(R19), R9
+	MOVD	R9, 56(RSP)
+	FMOVD	72(R19), F0
+	FMOVD	80(R19), F1
+	FMOVD	88(R19), F2
+	FMOVD	96(R19), F3
+	FMOVD	104(R19), F4
+	FMOVD	112(R19), F5
+	FMOVD	120(R19), F6
+	FMOVD	128(R19), F7
+	MOVD	0(R19), R16
+	MOVD	8(R19), R0
+	MOVD	16(R19), R1
+	MOVD	24(R19), R2
+	MOVD	32(R19), R3
+	MOVD	40(R19), R4
+	MOVD	48(R19), R5
+	MOVD	56(R19), R6
+	MOVD	64(R19), R7
+	BL	(R16)
+	MOVD	R0, 200(R19)
+	MOVD	R1, 208(R19)
+	FMOVD	F0, 216(R19)
+	FMOVD	F1, 224(R19)
+	FMOVD	F2, 232(R19)
+	FMOVD	F3, 240(R19)
+	LDP	80(RSP), (R19, R20)
+	LDP	64(RSP), (R29, R30)
+	ADD	$96, RSP
+	RET
+
+GLOBL	·callFrameAddr(SB), RODATA, $8
+DATA	·callFrameAddr+0(SB)/8, $callFrame<>(SB)

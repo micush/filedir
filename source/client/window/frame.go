@@ -1,10 +1,11 @@
-//go:build linux || windows
+//go:build linux || windows || darwin
 
 package window
 
 import (
 	"image"
-	"slices"
+
+	"filedir/client/slices"
 )
 
 // Options describe a window.
@@ -40,7 +41,7 @@ func (u *UI) paint(draw func(*UI), w, h int) {
 		u.focus, u.key = u.order[i], nil
 		delete(u.edits, u.focus) // the cursor goes to the end
 	}
-	for range 4 {
+	for n := 0; n < 4; n++ {
 		u.again = false
 		u.frame(draw, w, h)
 		// what nobody took is gone

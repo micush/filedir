@@ -1,4 +1,4 @@
-//go:build linux || windows
+//go:build linux || windows || darwin
 
 package window
 
@@ -98,9 +98,9 @@ func (r *raster) polygon(p []point) {
 
 func (r *raster) mask() []byte {
 	m := make([]byte, r.w*r.h)
-	for y := range r.h {
+	for y := 0; y < r.h; y++ {
 		sum := 0.0
-		for x := range r.w {
+		for x := 0; x < r.w; x++ {
 			sum += r.a[y*(r.w+2)+x]
 			m[y*r.w+x] = byte(min(math.Abs(sum), 1)*255 + 0.5)
 		}
@@ -139,7 +139,7 @@ func rounded(x0, y0, x1, y1, rad float64, reverse bool) []point {
 	rad = max(0, min(rad, min(x1-x0, y1-y0)/2))
 	var p []point
 	corner := func(cx, cy, from float64) {
-		for i := range 9 {
+		for i := 0; i < 9; i++ {
 			a := (from + float64(i)*90/8) * math.Pi / 180
 			p = append(p, point{cx + rad*math.Cos(a), cy + rad*math.Sin(a)})
 		}
@@ -291,7 +291,7 @@ func flatten(co []glyphPoint, at func(point) point) []point {
 		}
 		pen = to
 	}
-	for i := range n {
+	for i := 0; i < n; i++ {
 		q := co[(start+i)%n]
 		p := at(q.point)
 		switch {

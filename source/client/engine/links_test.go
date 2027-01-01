@@ -5,8 +5,9 @@ package engine
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
+
+	"filedir/client/slices"
 )
 
 func TestScanLinks(t *testing.T) {

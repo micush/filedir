@@ -11,11 +11,12 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"filedir/client/slices"
 )
 
 // Three things are compared for every path: what is on this computer, what the server has, and what both had when
@@ -650,7 +651,7 @@ func (s *Syncer) carryOut(ctx context.Context, steps []step) error {
 	}
 	work := make(chan step)
 	var wg sync.WaitGroup
-	for range max(1, min(s.Parallel, len(moves))) {
+	for n, end := 0, max(1, min(s.Parallel, len(moves))); n < end; n++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

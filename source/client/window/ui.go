@@ -1,4 +1,4 @@
-//go:build linux || windows
+//go:build linux || windows || darwin
 
 package window
 
@@ -453,7 +453,7 @@ func (u *UI) Sign(kind string, x, y, size int, col color.RGBA) {
 	case "busy":
 		arc := func(from float64) [][2]float64 {
 			var p [][2]float64
-			for i := range 13 {
+			for i := 0; i < 13; i++ {
 				a := (from + float64(i)*11) * math.Pi / 180
 				p = append(p, [2]float64{50 + 21*math.Cos(a), 50 + 21*math.Sin(a)})
 			}
@@ -474,7 +474,7 @@ func (u *UI) Logo(x, y, size int) {
 	px, py, s := u.px(x), u.px(y), u.px(size)
 	arc := func(from, to float64) {
 		var p [][2]float64
-		for i := range 17 {
+		for i := 0; i < 17; i++ {
 			a := (from + (to-from)*float64(i)/16) * math.Pi / 180
 			p = append(p, [2]float64{50 + 25*math.Cos(a), 50 + 25*math.Sin(a)})
 		}

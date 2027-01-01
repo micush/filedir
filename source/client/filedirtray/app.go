@@ -1,4 +1,4 @@
-//go:build linux || windows
+//go:build linux || windows || darwin
 
 package main
 
@@ -8,12 +8,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"filedir/client/engine"
+	"filedir/client/slices"
 	"filedir/client/window"
 )
 
@@ -287,6 +287,7 @@ func (a *app) menu() []item {
 	a.mu.Unlock()
 	items := []item{{id: idStatus, label: line}, {id: idSep1, sep: true}}
 	for i, p := range pairs {
+		p := p // Go 1.20 has one p for the whole loop
 		items = append(items, item{id: idOpen + int32(i), label: "Open " + p.Local, enabled: true, run: func() { open(p.Local) }})
 	}
 	check := 1

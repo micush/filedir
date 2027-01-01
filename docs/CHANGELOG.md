@@ -1,5 +1,26 @@
 # Changelog
 
+## [v163] - 2026-12-31 — FileDirector Sync for macOS
+
+### Added
+- FileDirector Sync for macOS, Intel and Apple silicon in one app: the same window, a menu bar icon with a menu,
+  notifications, sign-in kept in the keychain, Start at login, and a log in ~/Library/Logs. A build for macOS 13 and
+  later, and a legacy build for 10.13 to 12.
+- No cgo: the system's frameworks are called through a small assembly bridge (client/cocoa).
+
+### Changed
+- The client code no longer uses language features newer than Go 1.20, which the legacy build needs.
+- Changes in a synced folder are found on macOS by looking it over every few seconds.
+
+### Verified
+- The bridge's argument and result handling for arm64 natively and for Intel under emulation, against C functions.
+- Both builds for both processors compile; engine tests pass under Go 1.20 and the current Go.
+- gofmt, vet, race tests (without filesync/blake3 on arm64), CGO-free tests, the cross-builds.
+
+### Not verified
+- The macOS app has not been run on a Mac at the time of release.
+- Windows: never run. A real KDE or GNOME desktop; a real two-node cluster.
+
 ## [v162] - 2026-12-31 — Sync clients: renames are renames
 
 ### Added

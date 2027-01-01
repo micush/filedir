@@ -382,3 +382,23 @@ GPL-3.0; see `LICENSE`.
 
 Build with `CGO_ENABLED=0 GOOS=windows go build -ldflags="-H windowsgui" -o FileDirectorSync.exe ./client/filedirtray`
 in `source/`. Run the program; Settings adds it to the Start menu and starts it at login.
+
+## FileDirector Sync for macOS
+
+Unzip, drag the app to Applications, and the first time right-click it and choose Open (it is not signed). It lives in
+the menu bar; Settings sets it to start at login. Errors are written to `~/Library/Logs/FileDirectorSync.log`.
+
+There are two builds, each for both Intel and Apple silicon:
+
+| Download | macOS | Built with |
+|---|---|---|
+| `FileDirectorSync-mac.zip` | 13 and later | the current Go |
+| `FileDirectorSync-mac-legacy.zip` | 10.13 to 12 (Apple silicon from 11) | Go 1.20, which gets no more security fixes |
+
+To build one, compile `./client/filedirtray` twice with `CGO_ENABLED=0 GOOS=darwin` (`GOARCH=amd64` and `arm64`),
+make the icon with `ICNS=icon.icns go test -run TestICNS ./client/filedirtray` (on Linux), and join them with
+`go run ./client/macbundle` (its flags are at the top of its source). For the legacy build, use Go 1.20 in a copy of
+`source/` whose `go.mod` says `go 1.20`.
+
+The client must therefore keep building with Go 1.20: no `range` over a number, its own `min`, `max` and
+`client/slices`, and a copy of any loop variable that a function holds on to.

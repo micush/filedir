@@ -1,4 +1,4 @@
-//go:build linux || windows
+//go:build linux || windows || darwin
 
 package window
 
@@ -39,7 +39,7 @@ func parseFont(data []byte) (f *face, err error) {
 		return nil, errFont
 	}
 	tables := map[string][]byte{}
-	for i := range int(be.Uint16(data[start+4:])) {
+	for i, end := 0, int(be.Uint16(data[start+4:])); i < end; i++ {
 		e := data[start+12+i*16:]
 		off, n := int(be.Uint32(e[8:])), int(be.Uint32(e[12:]))
 		tables[string(e[:4])] = data[off : off+n]
@@ -54,7 +54,7 @@ func parseFont(data []byte) (f *face, err error) {
 	f.glyphs = int(be.Uint16(maxp[4:]))
 	cmap := tables["cmap"]
 	best := 0
-	for i := range int(be.Uint16(cmap[2:])) {
+	for i, end := 0, int(be.Uint16(cmap[2:])); i < end; i++ {
 		e := cmap[4+i*8:]
 		sub := cmap[be.Uint32(e[4:]):]
 		platform, format := be.Uint16(e), int(be.Uint16(sub))
@@ -77,7 +77,7 @@ func (f *face) index(r rune) (g int) {
 	}()
 	c := f.cmap
 	if be.Uint16(c) == 12 {
-		for i := range int(be.Uint32(c[12:])) {
+		for i, end := 0, int(be.Uint32(c[12:])); i < end; i++ {
 			e := c[16+i*12:]
 			if lo, hi := rune(be.Uint32(e)), rune(be.Uint32(e[4:])); r >= lo && r <= hi {
 				return int(be.Uint32(e[8:])) + int(r-lo)
@@ -215,7 +215,7 @@ func (f *face) outline(g, depth int) (out [][]glyphPoint) {
 	}
 	coords := func(short, same byte) []float64 {
 		v, at := make([]float64, n), 0.0
-		for i := range n {
+		for i := 0; i < n; i++ {
 			switch {
 			case flags[i]&short != 0:
 				delta := float64(d[p])
@@ -248,8 +248,8 @@ func (f *face) outline(g, depth int) (out [][]glyphPoint) {
 
 var (
 	regularNames = []string{"notosans-regular.ttf", "notosans[wght].ttf", "notosans[wdth,wght].ttf", "adwaitasans-regular.ttf", "inter-regular.ttf",
-		"dejavusans.ttf", "segoeui.ttf", "arial.ttf", "tahoma.ttf", "liberationsans-regular.ttf", "ubuntu-r.ttf", "ubuntu[wdth,wght].ttf", "cantarell-regular.ttf", "freesans.ttf"}
-	boldNames = []string{"notosans-bold.ttf", "dejavusans-bold.ttf", "segoeuib.ttf", "arialbd.ttf", "tahomabd.ttf", "liberationsans-bold.ttf", "ubuntu-b.ttf", "cantarell-bold.ttf", "freesansbold.ttf", "inter-bold.ttf"}
+		"dejavusans.ttf", "segoeui.ttf", "arial.ttf", "arial unicode.ttf", "tahoma.ttf", "liberationsans-regular.ttf", "ubuntu-r.ttf", "ubuntu[wdth,wght].ttf", "cantarell-regular.ttf", "freesans.ttf"}
+	boldNames = []string{"notosans-bold.ttf", "dejavusans-bold.ttf", "segoeuib.ttf", "arialbd.ttf", "arial bold.ttf", "tahomabd.ttf", "liberationsans-bold.ttf", "ubuntu-b.ttf", "cantarell-bold.ttf", "freesansbold.ttf", "inter-bold.ttf"}
 )
 
 // findFonts picks the regular faces, the first for the text and the rest for characters it lacks, and a bold one,

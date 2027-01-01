@@ -1,4 +1,4 @@
-//go:build linux || windows
+//go:build linux || windows || darwin
 
 package main
 
@@ -11,13 +11,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"filedir/client/engine"
+	"filedir/client/slices"
 	"filedir/client/window"
 )
 
@@ -250,6 +250,7 @@ func (v *view) foldersTab(u *window.UI, y, w int) int {
 	}
 	y += 46
 	for _, p := range pairs {
+		p := p // Go 1.20 has one p for the whole loop
 		key := "remove " + p.Local
 		asking := v.confirm == key
 		h := 92

@@ -1,4 +1,4 @@
-//go:build linux || windows
+//go:build linux || windows || darwin
 
 package main
 
@@ -17,12 +17,12 @@ func icon(size int, state string) []any {
 	}
 	px := make([]byte, size*size*4) // ARGB, most significant byte first
 	mid := float64(size) / 2
-	for y := range size {
-		for x := range size {
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
 			var disc, ink float64
 			const n = 4 // samples a side, for smooth edges
-			for sy := range n {
-				for sx := range n {
+			for sy := 0; sy < n; sy++ {
+				for sx := 0; sx < n; sx++ {
 					dx := (float64(x) + (float64(sx)+0.5)/n - mid) / mid
 					dy := (float64(y) + (float64(sy)+0.5)/n - mid) / mid
 					r, a := math.Hypot(dx, dy), math.Atan2(dy, dx)*180/math.Pi
@@ -40,7 +40,7 @@ func icon(size int, state string) []any {
 			}
 			i, k := (y*size+x)*4, ink/disc
 			px[i] = byte(disc / (n * n) * 255)
-			for c := range 3 {
+			for c := 0; c < 3; c++ {
 				px[i+1+c] = byte(float64(col[c])*(1-k) + 255*k)
 			}
 		}

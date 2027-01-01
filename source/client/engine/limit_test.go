@@ -14,7 +14,7 @@ func TestLimiter(t *testing.T) {
 	l.SetMbps(8) // a million bytes a second
 	start := time.Now()
 	var wg sync.WaitGroup
-	for range 4 { // together, not each
+	for n := 0; n < 4; n++ { // together, not each
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
