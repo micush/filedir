@@ -550,15 +550,18 @@ func (a *app) serverFolders(ctx context.Context) ([]string, error) {
 }
 
 // addFolder starts syncing dir with a folder of the server, or with one folder inside it.
-func (a *app) addFolder(id, sub, dir string) error {
+func (a *app) addFolder(id, sub, dir, exclude string) error {
 	dir = filepath.Clean(dir)
 	if why := a.unfit(dir); why != "" {
 		return errors.New(why)
 	}
+	if err := engine.CheckPatterns(exclude); err != nil {
+		return err
+	}
 	if err := engine.Setup(dir); err != nil {
 		return err
 	}
-	pair := engine.Pair{Folder: id, Sub: sub, Local: dir}
+	pair := engine.Pair{Folder: id, Sub: sub, Local: dir, Exclude: strings.Join(engine.Patterns(exclude), ", ")}
 	resume := a.stopPass()
 	err := a.cfg.Update(func() { a.cfg.Pairs = append(a.cfg.Pairs, pair) })
 	a.mu.Lock()
@@ -569,6 +572,33 @@ func (a *app) addFolder(id, sub, dir string) error {
 		return fmt.Errorf("the settings cannot be saved: %w", err)
 	}
 	a.note("Added " + dir)
+	a.poke()
+	return nil
+}
+
+// setExclude changes what this computer leaves out of a synced folder.
+func (a *app) setExclude(p engine.Pair, exclude string) error {
+	if err := engine.CheckPatterns(exclude); err != nil {
+		return err
+	}
+	resume := a.stopPass()
+	err := a.cfg.Update(func() {
+		list := slices.Clone(a.cfg.Pairs)
+		for i := range list {
+			if list[i] == p {
+				list[i].Exclude = strings.Join(engine.Patterns(exclude), ", ")
+			}
+		}
+		a.cfg.Pairs = list
+	})
+	a.mu.Lock()
+	a.pairs = append([]engine.Pair(nil), a.cfg.Pairs...)
+	a.trouble = ""
+	a.mu.Unlock()
+	resume()
+	if err != nil {
+		return fmt.Errorf("the settings cannot be saved: %w", err)
+	}
 	a.poke()
 	return nil
 }

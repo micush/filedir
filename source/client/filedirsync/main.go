@@ -22,6 +22,8 @@ const usage = `filedir-sync [--dir DIR] COMMAND
   login --server https://HOST --user NAME [--insecure]   sign in (the password is read from standard input)
   folders                                               list the server's folders
   add --folder ID [--sub PATH] --local DIR              sync a folder, or a subfolder of it, to DIR
+       [--exclude "PATTERN, …"]                           leaving these out
+  exclude --local DIR [--exclude "PATTERN, …"]          change what is left out of DIR; none: nothing
   remove --local DIR                                    stop syncing DIR (nothing is deleted)
   sync                                                  one pass over every folder
   watch [--every 30s]                                   keep syncing
@@ -65,6 +67,7 @@ func run(ctx context.Context, args []string) error {
 	folder := fs.String("folder", "", "folder id")
 	sub := fs.String("sub", "", "subfolder")
 	dest := fs.String("local", "", "directory on this computer")
+	exclude := fs.String("exclude", "", "patterns to leave out, with commas between them")
 	every := fs.Duration("every", 30*time.Second, "time between passes")
 	if err := fs.Parse(top.Args()[1:]); err != nil {
 		return err
@@ -153,11 +156,26 @@ func run(ctx context.Context, args []string) error {
 				return fmt.Errorf("%s is already synced", p.Local)
 			}
 		}
+		if err := engine.CheckPatterns(*exclude); err != nil {
+			return err
+		}
 		if err := engine.Setup(abs); err != nil {
 			return err
 		}
-		cfg.Pairs = append(cfg.Pairs, engine.Pair{Folder: *folder, Sub: strings.Trim(*sub, "/"), Local: abs})
+		cfg.Pairs = append(cfg.Pairs, engine.Pair{Folder: *folder, Sub: strings.Trim(*sub, "/"), Local: abs, Exclude: strings.Join(engine.Patterns(*exclude), ", ")})
 		return cfg.Save()
+	case "exclude":
+		if err := engine.CheckPatterns(*exclude); err != nil {
+			return err
+		}
+		abs, _ := filepath.Abs(*dest)
+		for i := range cfg.Pairs {
+			if cfg.Pairs[i].Local == abs {
+				cfg.Pairs[i].Exclude = strings.Join(engine.Patterns(*exclude), ", ")
+				return cfg.Save()
+			}
+		}
+		return errors.New("that directory is not synced")
 	case "remove":
 		abs, _ := filepath.Abs(*dest)
 		for i, p := range cfg.Pairs {

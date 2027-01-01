@@ -33,6 +33,8 @@ type Pair struct {
 	Folder string `json:"folder"`
 	Sub    string `json:"sub,omitempty"`
 	Local  string `json:"local"`
+	// Exclude is what this computer leaves out of it: patterns with commas between them (see Patterns).
+	Exclude string `json:"exclude,omitempty"`
 }
 
 // seen is a file as both sides last agreed on it, with what its copy here looked like then.
@@ -82,6 +84,7 @@ type Syncer struct {
 	st      state
 	ro      bool
 	ignore  []string
+	exclude []string // Pair.Exclude, taken apart
 	maxSize int64
 	res     Result
 	mu      sync.Mutex // guards st, res and the two below, when files move side by side
@@ -218,8 +221,15 @@ func badName(name string) string {
 	return ""
 }
 
-// leftOut says a name is not synced: the server's ignore patterns, and what programs and systems leave lying about.
+// leftOut says a name is not synced: this computer's patterns, the server's, and what programs and systems leave
+// lying about.
 func (s *Syncer) leftOut(name string, dir bool) bool {
+	return matches(s.exclude, name, dir) || s.ignored(name, dir)
+}
+
+// ignored is what is left out on every computer.  A folder that was deleted may be taken away with such things in it,
+// but not with what only this computer leaves out.
+func (s *Syncer) ignored(name string, dir bool) bool {
 	// the builds that clients update from: fetched when wanted, and not to be changed from here
 	top := name
 	if s.Pair.Sub != "" {
@@ -349,6 +359,7 @@ func (s *Syncer) Run(ctx context.Context) (Result, error) {
 		return s.res, fmt.Errorf("the server has no folder %q", s.Pair.Folder)
 	}
 	s.ro, s.id = ro, string(marker)
+	s.exclude = Patterns(s.Pair.Exclude)
 	// summed before the pass looks, so that what changes while it runs is seen by the next
 	var key string
 	var sum uint64
@@ -422,6 +433,7 @@ func (s *Syncer) compare(ctx context.Context, tell bool, use func(pair, func(why
 	c, cerr := record.next()
 	f, has := walk.next()
 	blind := "" // all below this is left alone
+	var forget []rec
 	// the name last taken at each depth: two that differ only in capitals are one file on Windows and macOS
 	var taken []string
 	for n := 0; cerr == nil || has; n++ {
@@ -465,7 +477,16 @@ func (s *Syncer) compare(ctx context.Context, tell bool, use func(pair, func(why
 			skip(name, why)
 			continue
 		}
-		if s.leftOut(name, p.rec.base.Rev == revDir || p.rec.there == revDir) {
+		if dir := p.rec.base.Rev == revDir || p.rec.there == revDir; s.leftOut(name, dir) {
+			if p.rec.base.Rev != "" && matches(s.exclude, name, dir) {
+				forget = append(forget, rec{name: name, known: p.rec.known, there: p.rec.there})
+				if len(forget) >= 4000 {
+					if err := appendJournal(s.StateFile, s.id, forget); err != nil {
+						return err
+					}
+					forget = forget[:0]
+				}
+			}
 			continue
 		}
 		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
@@ -489,6 +510,9 @@ func (s *Syncer) compare(ctx context.Context, tell bool, use func(pair, func(why
 	}
 	if cerr != nil && cerr != io.EOF {
 		return cerr
+	}
+	if len(forget) > 0 {
+		return appendJournal(s.StateFile, s.id, forget)
 	}
 	return nil
 }
@@ -982,7 +1006,7 @@ func (s *Syncer) onlyLeftOut(p, name string) bool {
 		return false
 	}
 	for _, e := range ents {
-		if !s.leftOut(name+"/"+e.Name(), e.IsDir()) {
+		if !s.ignored(name+"/"+e.Name(), e.IsDir()) {
 			return false
 		}
 	}
@@ -1135,6 +1159,15 @@ func (s *Syncer) do(ctx context.Context, st step) error {
 			return errMoved
 		}
 		err := s.Client.call(ctx, "POST", "/api/sync/delete", map[string]string{"folder": folder, "path": remote, "base": st.there}, nil)
+		// the server keeps a folder that still holds something: here that may be what this computer leaves out.  The
+		// folder is then no longer agreed on, and comes back.
+		if st.there == revDir && len(s.exclude) > 0 && isConflict(err) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			delete(s.st.Base, st.name)
+			s.dirty[st.name] = true
+			return nil
+		}
 		if err != nil {
 			return err
 		}

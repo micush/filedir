@@ -1,5 +1,25 @@
 # Changelog
 
+## [v175] - 2027-01-01 — a computer can leave files out of a synced folder
+
+### Added
+- FileDirector Sync: **Leave out** under Folders, per synced folder, also when adding one: patterns with commas between
+  them (`*.iso, work/cache/`). The command has `add --exclude` and `exclude --local DIR --exclude PATTERNS`. What is
+  left out is neither sent nor fetched. Nothing is deleted for it: what was agreed about it is forgotten, so deleting the
+  local copy does not reach the server, and letting it in again compares it anew.
+- A folder deleted on the computer that the server keeps for left-out files comes back without them. A folder deleted on
+  the server that holds left-out files on the computer is kept there and listed as skipped.
+
+### Verified
+- A test against a real server (`TestSyncExclude`): not fetched or sent; deleted here while left out without reaching the
+  server; fetched again when let in; folders deleted on either side keep the left-out files. Pattern matching test.
+- The Folders tab and the add form, drawn to an image on Linux.
+- gofmt, vet, race tests (without filesync/blake3 on arm64), TestSoakConverges, CGO-free tests, the cross-builds,
+  the legacy builds.
+
+### Not verified
+- Typing in the new fields in a real window; Windows and macOS.
+
 ## [v174] - 2027-01-01 — README brought up to date
 
 ### Changed

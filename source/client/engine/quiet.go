@@ -84,7 +84,7 @@ func (s *Syncer) sum() (sum uint64, ok bool) {
 // key is everything besides the files that decides what a pass does.
 func (s *Syncer) key(marker []byte, ro bool) string {
 	var b strings.Builder
-	for _, part := range append([]string{s.Client.Server, s.Pair.Folder, s.Pair.Sub, s.Pair.Local, string(marker)}, s.ignore...) {
+	for _, part := range append([]string{s.Client.Server, s.Pair.Folder, s.Pair.Sub, s.Pair.Local, s.Pair.Exclude, string(marker)}, s.ignore...) {
 		b.WriteString(part)
 		b.WriteByte(0)
 	}

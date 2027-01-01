@@ -30,7 +30,8 @@ const (
 )
 
 type view struct {
-	rates    [2]string // the speed limits as typed: up, down
+	exclude  map[string]string // what is typed and not yet saved, by directory
+	rates    [2]string         // the speed limits as typed: up, down
 	ratesSet bool
 	a        *app
 	mu       sync.Mutex
@@ -49,6 +50,9 @@ type view struct {
 	confirm string // the thing whose button asks "really?"
 }
 
+// excludeHint shows in an empty field what to type there.
+const excludeHint = "*.iso, node_modules/"
+
 type addForm struct {
 	folders []string
 	folder  int // -1: not picked
@@ -56,7 +60,8 @@ type addForm struct {
 	finding bool // the folders inside are being listed
 	sub     int  // 0: all of it
 	path    string
-	typed   bool // the person changed the path: it is left alone
+	exclude string // patterns this computer leaves out
+	typed   bool   // the person changed the path: it is left alone
 	loading bool
 	problem string
 
@@ -259,13 +264,42 @@ func (v *view) foldersTab(u *window.UI, y, w int) int {
 		p := p // Go 1.20 has one p for the whole loop
 		key := "remove " + p.Local
 		asking := v.confirm == key
-		h := 92
+		typed, editing := v.exclude[p.Local]
+		if !editing {
+			typed = p.Exclude
+		}
+		h := 136
 		if asking {
-			h = 122
+			h = 166
 		}
 		u.Card(window.Rect{X: 20, Y: y, W: w, H: h})
 		u.Sign("folder", 36, y+24, 44, u.T.Accent)
 		ow, rw := u.ButtonWidth("Open"), u.ButtonWidth("Remove")
+		// what this computer leaves out; it counts once it is saved
+		lx := 94 + u.Width("Leave out", 13, false) + 10
+		sw := u.ButtonWidth("Save")
+		changed, entered := u.Field("exclude "+p.Local, window.Rect{X: lx, Y: y + 88, W: 20 + w - lx - sw - 24, H: 34}, &typed, excludeHint, false)
+		u.Text(94, y+96, "Leave out", 13, false, u.T.Dim)
+		if changed {
+			if v.exclude == nil {
+				v.exclude = map[string]string{}
+			}
+			v.exclude[p.Local] = typed
+		}
+		differs := typed != p.Exclude
+		if u.Button("save "+p.Local, window.Rect{X: 20 + w - sw - 16, Y: y + 88, W: sw, H: 34}, "Save", window.Normal, differs && v.busy == "") || entered && differs && v.busy == "" {
+			delete(v.exclude, p.Local)
+			v.problem = ""
+			if err := engine.CheckPatterns(typed); err != nil {
+				v.exclude[p.Local] = typed
+				v.problem = err.Error()
+			} else {
+				v.run("Saving…", func() func() {
+					err := a.setExclude(p, typed)
+					return func() { v.fail(err) }
+				})
+			}
+		}
 		room := w - 80 - ow - rw - 36
 		u.Text(94, y+14, u.Fit(filepath.Base(p.Local), room, 16, true, false), 16, true, u.T.Text)
 		u.Text(94, y+40, u.Fit(p.Local, room, 13, false, true), 13, false, u.T.Dim)
@@ -281,16 +315,16 @@ func (v *view) foldersTab(u *window.UI, y, w int) int {
 			v.confirm = key
 		}
 		if asking {
-			u.Text(94, y+90, "Stop syncing? No files are deleted.", 13, false, u.T.Text)
+			u.Text(94, y+134, "Stop syncing? No files are deleted.", 13, false, u.T.Text)
 			sw, kw := u.ButtonWidth("Stop syncing"), u.ButtonWidth("Keep")
-			if u.Button("yes "+key, window.Rect{X: 20 + w - kw - sw - 24, Y: y + 82, W: sw, H: 32}, "Stop syncing", window.Primary, v.busy == "") {
+			if u.Button("yes "+key, window.Rect{X: 20 + w - kw - sw - 24, Y: y + 126, W: sw, H: 32}, "Stop syncing", window.Primary, v.busy == "") {
 				v.confirm = ""
 				v.run("Removing…", func() func() {
 					err := a.removeFolder(p)
 					return func() { v.fail(err) }
 				})
 			}
-			if u.Button("no "+key, window.Rect{X: 20 + w - kw - 16, Y: y + 82, W: kw, H: 32}, "Keep", window.Normal, true) {
+			if u.Button("no "+key, window.Rect{X: 20 + w - kw - 16, Y: y + 126, W: kw, H: 32}, "Keep", window.Normal, true) {
 				v.confirm = ""
 			}
 		}
@@ -545,6 +579,10 @@ func (v *view) addCard(u *window.UI, y, w int) int {
 		} else if full = hasFiles(dir); full {
 			y += u.Paragraph(x, y, iw, "This folder already has files. They will be sent to the server, and the server's files will come here.", 13, u.T.Warn) + 6
 		}
+		u.Text(x, y, "Leave out", 14, true, u.T.Text)
+		y += 24
+		u.Field("exclude", window.Rect{X: x, Y: y, W: iw, H: 34}, &f.exclude, excludeHint, false)
+		y += 44
 	}
 	y = v.failed(u, x, y, iw, f.problem)
 	label := "Start syncing"
@@ -557,8 +595,9 @@ func (v *view) addCard(u *window.UI, y, w int) int {
 		if f.sub > 0 {
 			sub = f.subs[f.sub-1]
 		}
+		exclude := f.exclude
 		v.run("Adding…", func() func() {
-			err := a.addFolder(id, sub, dir)
+			err := a.addFolder(id, sub, dir, exclude)
 			return func() {
 				if err != nil {
 					f.problem = err.Error()
@@ -588,7 +627,7 @@ func (v *view) cardHeight(u *window.UI, f *addForm, iw int) int {
 		h += 24 + list(len(f.subs)+1)
 	}
 	if f.folder >= 0 {
-		h += 24 + 44
+		h += 24 + 44 + 24 + 44 // the directory, and what is left out
 		dir := filepath.Clean(expand(f.path))
 		if why := v.a.unfit(dir); why != "" {
 			h += 26
