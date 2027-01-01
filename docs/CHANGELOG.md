@@ -1,5 +1,21 @@
 # Changelog
 
+## [v165] - 2026-12-31 — Sync clients: Windows junctions
+
+### Fixed
+- Windows: a synced folder that is a junction (mklink /J) was read as empty by the builds for Windows 10 and later,
+  which deleted its files on the server. Junctions are now resolved, and a synced folder that cannot be walked fails
+  the pass instead of passing for empty. Found by reading the code; v162 to v164 are affected.
+- Windows: with "Follow symbolic links" on, junctions inside a synced folder are followed, as symbolic links are.
+- A synced folder that is a link is watched for changes on Linux and macOS, not only looked at on the timer.
+
+### Verified
+- TestResolveParts and TestScanNotAFolder, and the existing link tests.
+- gofmt, vet, race tests (without filesync/blake3 on arm64), CGO-free tests, the cross-builds, the legacy builds.
+
+### Not verified
+- The junction handling on Windows itself: no Windows build has been run.
+
 ## [v164] - 2026-12-31 — FileDirector Sync for older Windows
 
 ### Added

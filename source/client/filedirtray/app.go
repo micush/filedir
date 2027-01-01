@@ -412,7 +412,7 @@ func within(a, b string) bool {
 
 // real follows links, so that two names of one directory count as one.
 func real(p string) string {
-	if r, err := filepath.EvalSymlinks(p); err == nil {
+	if r, err := engine.Resolve(p); err == nil {
 		return r
 	}
 	return filepath.Clean(p)

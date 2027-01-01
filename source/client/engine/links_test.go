@@ -52,3 +52,37 @@ func TestScanLinks(t *testing.T) {
 		}
 	}
 }
+
+// The step by step following that Windows needs, tried here on symbolic links.
+func TestResolveParts(t *testing.T) {
+	d, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Join(d, "real/sub"), 0o755)
+	os.Symlink(filepath.Join(d, "real"), filepath.Join(d, "abs"))
+	os.Symlink("abs", filepath.Join(d, "rel"))
+	os.Symlink("loop", filepath.Join(d, "loop"))
+	for _, p := range []string{"real/sub", "abs/sub", "rel/sub", "rel/sub/"} {
+		got, err := resolveParts(filepath.Join(d, p))
+		if err != nil || got != filepath.Join(d, "real/sub") {
+			t.Errorf("%s: %q %v", p, got, err)
+		}
+	}
+	for _, p := range []string{"loop", "gone/sub"} {
+		if got, err := resolveParts(filepath.Join(d, p)); err == nil {
+			t.Errorf("%s resolved to %q", p, got)
+		}
+	}
+}
+
+// A synced folder that cannot be walked is a failed pass, not an empty folder.
+func TestScanNotAFolder(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "file")
+	os.WriteFile(f, nil, 0o644)
+	for _, p := range []string{f, f + "-gone"} {
+		if _, _, err := (&Syncer{Pair: Pair{Local: p}}).scan(); err == nil {
+			t.Errorf("%s was scanned", p)
+		}
+	}
+}

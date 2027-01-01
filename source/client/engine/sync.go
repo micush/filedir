@@ -253,9 +253,15 @@ func (s *Syncer) leftOut(name string, dir bool) bool {
 func (s *Syncer) scan() (map[string]seen, map[string]bool, error) {
 	here := map[string]seen{}
 	blind := map[string]bool{} // could not be read: left entirely alone
-	root, err := filepath.EvalSymlinks(s.Pair.Local)
+	root, err := Resolve(s.Pair.Local)
 	if err != nil {
 		return nil, nil, err
+	}
+	// a folder that cannot be walked must not pass for an empty one: everything in it would be deleted on the server
+	if info, err := os.Stat(root); err != nil {
+		return nil, nil, err
+	} else if !info.IsDir() {
+		return nil, nil, fmt.Errorf("%s is not a folder", s.Pair.Local)
 	}
 	// where links have been followed to: nothing is read twice, so that no link leads round in a circle
 	taken := []string{root}
@@ -265,10 +271,14 @@ func (s *Syncer) scan() (map[string]seen, map[string]bool, error) {
 	}
 	var walk func(dir, prefix string) error
 	walk = func(dir, prefix string) error {
-		return filepath.WalkDir(dir, func(p string, d fs.DirEntry, werr error) error {
+		// with the separator at the end, a folder that is still behind a link is walked into
+		return filepath.WalkDir(dir+string(filepath.Separator), func(p string, d fs.DirEntry, werr error) error {
 			rel, _ := filepath.Rel(dir, p)
 			rel = filepath.ToSlash(rel)
 			if rel == "." {
+				if werr == nil && !d.IsDir() {
+					return fmt.Errorf("%s cannot be read as a folder", dir)
+				}
 				return werr
 			}
 			rel = path.Join(prefix, rel)
@@ -290,12 +300,12 @@ func (s *Syncer) scan() (map[string]seen, map[string]bool, error) {
 				return nil
 			}
 			info, err := d.Info()
-			if err == nil && s.Follow && info.Mode()&fs.ModeSymlink != 0 {
+			if err == nil && s.Follow && isLink(p, info.Mode()) {
 				if info, err = os.Stat(p); err != nil {
 					ignored(rel, "a link that leads nowhere")
 					return nil
 				}
-				to, err := filepath.EvalSymlinks(p)
+				to, err := Resolve(p)
 				if err != nil || inside(to, filepath.Join(root, metaDir)) {
 					ignored(rel, "a link that cannot be followed")
 					return nil
@@ -408,7 +418,7 @@ type step struct {
 func (s *Syncer) Run(ctx context.Context) (Result, error) {
 	s.res = Result{}
 	// the folder itself may be a link: it is where it leads that is synced, and walking a link finds nothing
-	if r, err := filepath.EvalSymlinks(s.Pair.Local); err == nil {
+	if r, err := Resolve(s.Pair.Local); err == nil {
 		s.Pair.Local = r
 	}
 	if err := s.load(); err != nil {
@@ -708,6 +718,9 @@ func underBlind(name string, blind map[string]bool) bool {
 
 // inside: a is b, or is in it.
 func inside(a, b string) bool {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" { // names there do not differ by their capitals
+		a, b = strings.ToLower(a), strings.ToLower(b)
+	}
 	rel, err := filepath.Rel(b, a)
 	return err == nil && (rel == "." || filepath.IsLocal(rel))
 }

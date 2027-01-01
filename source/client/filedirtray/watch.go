@@ -42,7 +42,7 @@ func (w *watcher) add(root string) {
 	if err != nil {
 		return
 	}
-	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	filepath.WalkDir(root+"/", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || !d.IsDir() {
 			return nil
 		}

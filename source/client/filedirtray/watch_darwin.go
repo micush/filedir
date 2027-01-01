@@ -37,7 +37,7 @@ func (w *watcher) add(root string) {
 func look(root string) uint64 {
 	h := fnv.New64a()
 	var n [16]byte
-	filepath.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
+	filepath.WalkDir(root+"/", func(path string, e fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
