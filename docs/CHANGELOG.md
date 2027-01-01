@@ -1,5 +1,21 @@
 # Changelog
 
+## [v172] - 2027-01-01 — Windows sync client: v171 synced nothing
+
+### Fixed
+- v171 on Windows stopped every pass with "rename ... Access is denied" before syncing anything: it replaced its list of
+  the folder while still reading the old one, which Windows does not allow. No files were changed by the failed passes.
+  Linux and macOS were not affected.
+
+### Verified
+- TestRecordClosedBeforeReplaced fails on v171's code and passes now. The sync tests were run once with every rename in
+  the client checked for a file still open: none.
+- gofmt, vet, race tests (without filesync/blake3 on arm64), TestSoakConverges, CGO-free tests, the cross-builds,
+  the legacy builds.
+
+### Not verified
+- The Windows client on Windows: the build machine cannot run it.
+
 ## [v171] - 2027-01-01 — Very large folders: sync clients use little memory; faster renames and deletes on the server
 
 ### Changed

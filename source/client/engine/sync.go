@@ -194,7 +194,7 @@ func (s *Syncer) fetchRemote(ctx context.Context) error {
 		under = forgotten{old}
 	}
 	merged := newLayers(under, src)
-	return writeStore(s.StateFile, s.id, cursor, merged)
+	return writeStore(s.StateFile, s.id, cursor, merged, old)
 }
 
 // badName says why a name from the server cannot be a file here.  The server is not trusted with where files go.

@@ -289,8 +289,12 @@ func (s *store) close() {
 	}
 }
 
-// writeStore writes the record anew from src, which is in order, and puts it in the old one's place in one step.
-func writeStore(path, id, cursor string, src source) (err error) {
+// replace puts the file from in the place of to.  Tests look at what is open when it is called.
+var replace = os.Rename
+
+// writeStore writes the record anew from src, which is in order, and puts it in the old one's place in one step.  old
+// is the record src reads from, if it does: it is closed first, as Windows does not replace a file that is open.
+func writeStore(path, id, cursor string, src source, old *store) (err error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -339,7 +343,8 @@ func writeStore(path, id, cursor string, src source) (err error) {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), path)
+	old.close()
+	return replace(f.Name(), path)
 }
 
 // runLength is how many records the sorter holds before it puts them on the disk.
@@ -560,9 +565,7 @@ func foldJournal(state, id string) error {
 			return err
 		}
 		merged := newLayers(old, src)
-		err = writeStore(state, id, cursor, merged)
-		old.close() // Windows does not remove a file that is open
-		if err != nil {
+		if err := writeStore(state, id, cursor, merged, old); err != nil {
 			return err
 		}
 	}
@@ -620,5 +623,5 @@ func convert(path, id string) error {
 	if err != nil {
 		return err
 	}
-	return writeStore(path, old.ID, old.Cursor, src)
+	return writeStore(path, old.ID, old.Cursor, src, nil)
 }

@@ -66,7 +66,7 @@ func TestSorterAndStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeStore(path, "id", "cur", src); err != nil {
+	if err := writeStore(path, "id", "cur", src, nil); err != nil {
 		t.Fatal(err)
 	}
 	st, err := openStore(path, "id")
