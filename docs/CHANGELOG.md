@@ -1,5 +1,36 @@
 # Changelog
 
+## [v161] - 2026-12-31 — FileDirector Sync: Windows client, new name, symbolic links
+
+### Added
+- FileDirector Sync for Windows (64-bit Intel/AMD and ARM): the same window, a notification-area icon with a menu,
+  notifications, sign-in kept in Credential Manager, changes noticed at once, Start menu entry and start at login.
+  Running a newer download replaces the installed copy.
+- Settings: "Follow symbolic links", off by default. On, what a link leads to is synced, and a change from the server
+  is written where the link leads. A link to something already synced, or one that leads nowhere, is left alone.
+  On Windows, symbolic links only, not junctions.
+
+### Changed
+- The client is now called FileDirector Sync. Settings folder, program name and IDs on Linux are unchanged.
+
+- Deleting many files is no longer stopped and asked about: they are deleted on the other side too, into the
+  trash. The `--allow-deletes` flag of `filedir-sync sync` is gone. A synced folder that is missing still stops.
+
+### Fixed
+- A synced folder that was itself a symbolic link looked empty, so files on the server could be deleted.
+
+### Verified
+- TestScanLinks; TestSyncClientLinks (a linked synced folder, following, writing through a link, turning it off).
+- Linux: Settings and the folder browser in Xvfb.
+- Windows: builds and vets for amd64 and arm64; the sizes of two Windows structures are checked at build time; the
+  font reader reads Tahoma.
+- gofmt, vet, race tests (without filesync/blake3 on arm64), CGO-free tests, the cross-builds.
+
+### Not verified
+- The Windows program has never been run: not on Windows, and Wine would not start on the build machine.
+- The Windows programs are not signed, so SmartScreen warns about them.
+- A real KDE or GNOME desktop.
+
 ## [v160] - 2026-12-31 — Folder browser: ".." instead of Up and Back
 
 ### Changed

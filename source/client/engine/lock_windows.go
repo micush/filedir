@@ -22,3 +22,6 @@ func Lock(dir string) (release func(), err error) {
 	}
 	return func() { syscall.CloseHandle(h) }, nil
 }
+
+// crossDevice: a rename failed because the two places are on different disks.
+func crossDevice(err error) bool { return errors.Is(err, syscall.Errno(17)) } // ERROR_NOT_SAME_DEVICE

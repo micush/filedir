@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || windows
 
 package window
 
@@ -246,16 +246,10 @@ func (f *face) outline(g, depth int) (out [][]glyphPoint) {
 	return out
 }
 
-// fontDirs are where a desktop keeps its fonts.
-func fontDirs() []string {
-	home, _ := os.UserHomeDir()
-	return []string{"/usr/share/fonts", "/usr/local/share/fonts", filepath.Join(home, ".local/share/fonts"), filepath.Join(home, ".fonts")}
-}
-
 var (
 	regularNames = []string{"notosans-regular.ttf", "notosans[wght].ttf", "notosans[wdth,wght].ttf", "adwaitasans-regular.ttf", "inter-regular.ttf",
-		"dejavusans.ttf", "liberationsans-regular.ttf", "ubuntu-r.ttf", "ubuntu[wdth,wght].ttf", "cantarell-regular.ttf", "freesans.ttf"}
-	boldNames = []string{"notosans-bold.ttf", "dejavusans-bold.ttf", "liberationsans-bold.ttf", "ubuntu-b.ttf", "cantarell-bold.ttf", "freesansbold.ttf", "inter-bold.ttf"}
+		"dejavusans.ttf", "segoeui.ttf", "arial.ttf", "tahoma.ttf", "liberationsans-regular.ttf", "ubuntu-r.ttf", "ubuntu[wdth,wght].ttf", "cantarell-regular.ttf", "freesans.ttf"}
+	boldNames = []string{"notosans-bold.ttf", "dejavusans-bold.ttf", "segoeuib.ttf", "arialbd.ttf", "tahomabd.ttf", "liberationsans-bold.ttf", "ubuntu-b.ttf", "cantarell-bold.ttf", "freesansbold.ttf", "inter-bold.ttf"}
 )
 
 // findFonts picks the regular faces, the first for the text and the rest for characters it lacks, and a bold one,

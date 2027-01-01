@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || windows
 
 package main
 
@@ -9,7 +9,6 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
-	"image/color"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,7 +17,6 @@ import (
 	"sync"
 	"time"
 
-	"filedir/client/dbus"
 	"filedir/client/engine"
 	"filedir/client/window"
 )
@@ -106,7 +104,7 @@ func (v *view) frame(u *window.UI) {
 	a.mu.Unlock()
 
 	u.Logo(20, 16, 40)
-	u.Text(72, 15, "filedir Sync", 19, true, u.T.Text)
+	u.Text(72, 15, "FileDirector Sync", 19, true, u.T.Text)
 	who := "Not signed in"
 	if in {
 		who = user + " on " + strings.TrimPrefix(server, "https://")
@@ -163,12 +161,6 @@ func (v *view) statusTab(u *window.UI, y, w int) int {
 	a.mu.Lock()
 	paused, syncing, pairs, recent := a.paused, a.syncing, len(a.pairs), slices.Clone(a.recent)
 	current := a.current
-	var blocked []engine.Pair
-	for _, p := range a.pairs {
-		if a.blocked[p] {
-			blocked = append(blocked, p)
-		}
-	}
 	a.mu.Unlock()
 
 	kind, col := "ok", u.T.Good
@@ -225,27 +217,6 @@ func (v *view) statusTab(u *window.UI, y, w int) int {
 		}
 	}
 	y += 164
-
-	for _, p := range blocked {
-		key := "delete " + p.Local
-		u.Card(window.Rect{X: 20, Y: y, W: w, H: 152})
-		u.Border(window.Rect{X: 20, Y: y, W: w, H: 152}, 10, u.T.Warn)
-		u.Text(40, y+16, u.Fit("Most files were deleted: "+p.Local, w-40, 15, true, true), 15, true, u.T.Warn)
-		u.Paragraph(40, y+44, w-40, "Nothing was done. Going on deletes them on the other side too. Files removed here are kept 30 days in .filedir-sync/trash.", 13, u.T.Text)
-		label := "Delete those files"
-		if v.confirm == key {
-			label = "Yes, delete them"
-		}
-		if u.Button(key, window.Rect{X: 40, Y: y + 104, W: u.ButtonWidth("Delete those files"), H: 34}, label, window.Danger, true) {
-			if v.confirm == key {
-				v.confirm = ""
-				a.allowDeletes(p)
-			} else {
-				v.confirm = key
-			}
-		}
-		y += 164
-	}
 
 	rows := max(len(recent), 1)
 	u.Card(window.Rect{X: 20, Y: y, W: w, H: 48 + rows*26})
@@ -391,11 +362,19 @@ func (v *view) suggest(f *addForm) {
 // expand reads ~ as the home folder.
 func expand(p string) string {
 	p = strings.TrimSpace(p)
-	if rest, ok := strings.CutPrefix(p, "~"); ok && (rest == "" || rest[0] == '/') {
+	if rest, ok := strings.CutPrefix(p, "~"); ok && (rest == "" || rest[0] == '/' || rest[0] == filepath.Separator) {
 		home, _ := os.UserHomeDir()
 		p = home + rest
 	}
 	return p
+}
+
+// baseName is the last part of a path, or all of a drive.
+func baseName(dir string) string {
+	if p, ok := parent(dir); ok && p != "" {
+		return filepath.Base(dir)
+	}
+	return dir
 }
 
 // countFiles is how many things in dir are not folders, the hidden ones too: they are synced as well.
@@ -429,7 +408,11 @@ func mbps(n int) string {
 // soon after opens.
 func (f *addForm) click(name string, now time.Time) (opened bool) {
 	if f.sel == name && now.Sub(f.selAt) < 500*time.Millisecond {
-		f.browse(filepath.Join(f.at, name))
+		to := filepath.Join(f.at, name)
+		if name == ".." {
+			to, _ = parent(f.at)
+		}
+		f.browse(to)
 		return true
 	}
 	f.sel, f.selAt = name, now
@@ -459,10 +442,13 @@ func browseStart(dir, home string) string {
 
 // folders lists the directories in dir that a person would choose among.
 func folders(dir string) []string {
+	if dir == "" {
+		return drives()
+	}
 	list, _ := os.ReadDir(dir)
 	var out []string
 	for _, e := range list {
-		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+		if e.IsDir() && !hidden(e) {
 			out = append(out, e.Name())
 		}
 	}
@@ -538,7 +524,7 @@ func (v *view) addCard(u *window.UI, y, w int) int {
 		u.Text(x, y, "Folder on this computer", 14, true, u.T.Text)
 		y += 24
 		bw := u.ButtonWidth("Browse")
-		if changed, _ := u.Field("path", window.Rect{X: x, Y: y, W: iw - bw - 8, H: 34}, &f.path, "/home/you/folder", false); changed {
+		if changed, _ := u.Field("path", window.Rect{X: x, Y: y, W: iw - bw - 8, H: 34}, &f.path, pathHint, false); changed {
 			f.typed = true
 		}
 		if u.Button("browse", window.Rect{X: x + iw - bw, Y: y, W: bw, H: 34}, "Browse", window.Normal, true) {
@@ -617,14 +603,15 @@ func (v *view) browseCard(u *window.UI, y, w int) int {
 	x, iw := 40, w-40
 	// as in any file dialog, ".." at the top leads up
 	list := f.list
-	if f.at != "/" {
+	_, upper := parent(f.at)
+	if upper {
 		list = append([]string{".."}, f.list...)
 	}
 	rows := len(list)
 	// what pressing the button would do, said before it is pressed
 	home, _ := os.UserHomeDir()
 	use, why := f.at, ""
-	label := "Use “" + u.Fit(filepath.Base(f.at), iw/3, 14, true, false) + "”"
+	label := "Use “" + u.Fit(baseName(f.at), iw/3, 14, true, false) + "”"
 	if f.sel != "" && f.sel != ".." {
 		use = filepath.Join(f.at, f.sel)
 		label = "Use “" + u.Fit(f.sel, iw/3, 14, true, false) + "”"
@@ -638,6 +625,9 @@ func (v *view) browseCard(u *window.UI, y, w int) int {
 		label = "Use a new folder “" + u.Fit(name, iw/3, 14, true, false) + "” here"
 	}
 	why = v.a.unfit(use)
+	if use == "" {
+		label = "Use this folder"
+	}
 	note := ""
 	if len(f.list) == 0 {
 		switch n := countFiles(f.at); n {
@@ -667,7 +657,11 @@ func (v *view) browseCard(u *window.UI, y, w int) int {
 		u.Text(x+iw-u.Width(hint, 13, false), y+4, hint, 13, false, u.T.Dim)
 	}
 	y += 36
-	u.Text(x, y, u.Fit(f.at, iw, 13, false, true), 13, false, u.T.Dim)
+	where := f.at
+	if where == "" {
+		where = "This computer"
+	}
+	u.Text(x, y, u.Fit(where, iw, 13, false, true), 13, false, u.T.Dim)
 	y += 26
 	// a click selects a folder, a second one soon after goes into it
 	top, end := u.Scroll("browse", window.Rect{X: x - 8, Y: y, W: iw + 16, H: listH})
@@ -697,8 +691,8 @@ func (v *view) browseCard(u *window.UI, y, w int) int {
 	nw := u.ButtonWidth("Make folder")
 	_, entered := u.Field("new", window.Rect{X: x, Y: y, W: iw - nw - 8, H: 34}, &f.newName, "Name of a new folder", false)
 	name := strings.TrimSpace(f.newName)
-	if u.Button("mkdir", window.Rect{X: x + iw - nw, Y: y, W: nw, H: 34}, "Make folder", window.Normal, name != "") || entered && name != "" {
-		if !filepath.IsLocal(name) || strings.ContainsRune(name, '/') {
+	if u.Button("mkdir", window.Rect{X: x + iw - nw, Y: y, W: nw, H: 34}, "Make folder", window.Normal, name != "" && f.at != "") || entered && name != "" && f.at != "" {
+		if !filepath.IsLocal(name) || strings.ContainsAny(name, `/\`) {
 			f.problem = "A folder's name has no slashes."
 		} else if err := os.Mkdir(filepath.Join(f.at, name), 0o755); err != nil {
 			f.problem = err.Error()
@@ -900,9 +894,9 @@ func (v *view) settingsTab(u *window.UI, y, w int) int {
 		v.fail(setAutostart(!autostarts()))
 	}
 	have := installed()
-	text, button := "Not in your applications yet.", "Add to applications"
+	text, button := installNot, installAdd
 	if have {
-		text, button = "filedir Sync is in your applications.", "Remove from applications"
+		text, button = installYes, installRemove
 	}
 	u.Text(x, y+86, text, 14, false, u.T.Dim)
 	if u.Button("install", window.Rect{X: x, Y: y + 114, W: u.ButtonWidth(button), H: 34}, button, window.Normal, true) {
@@ -920,7 +914,7 @@ func (v *view) settingsTab(u *window.UI, y, w int) int {
 	}
 	up, upOK := parseMbps(v.rates[0])
 	down, downOK := parseMbps(v.rates[1])
-	h := 184
+	h := 220
 	if !upOK || !downOK {
 		h += 22
 	}
@@ -954,6 +948,11 @@ func (v *view) settingsTab(u *window.UI, y, w int) int {
 		}
 		u.Text(x+230, ry+8, "Mbps", 14, false, u.T.Dim)
 	}
+	follow := a.cfg.Follows()
+	if u.Check("links", x, y+h-40, "Follow symbolic links", follow) {
+		v.fail(a.cfg.Update(func() { a.cfg.FollowLinks = !follow }))
+		a.poke()
+	}
 	if !upOK || !downOK {
 		u.Text(x, y+178, "Whole numbers only.", 13, false, u.T.Bad)
 	}
@@ -961,7 +960,7 @@ func (v *view) settingsTab(u *window.UI, y, w int) int {
 	u.Card(window.Rect{X: 20, Y: y, W: w, H: 116})
 	u.Text(x, y+16, "Quit", 15, true, u.T.Text)
 	u.Text(x, y+42, "Closing the window keeps syncing. Quit stops it.", 14, false, u.T.Dim)
-	if u.Button("quit", window.Rect{X: x, Y: y + 68, W: u.ButtonWidth("Quit filedir Sync"), H: 34}, "Quit filedir Sync", window.Normal, true) {
+	if u.Button("quit", window.Rect{X: x, Y: y + 68, W: u.ButtonWidth("Quit FileDirector Sync"), H: 34}, "Quit FileDirector Sync", window.Normal, true) {
 		a.quit()
 	}
 	return y + 116
@@ -984,9 +983,9 @@ func (a *app) show() {
 	if a.prefersDark() {
 		theme = window.Dark
 	}
-	win, err := window.Open(window.Options{Title: "filedir Sync", Class: appID, Width: 720, Height: 600, Theme: theme, Icon: mark, Frame: a.view.frame})
+	win, err := window.Open(window.Options{Title: "FileDirector Sync", Class: appID, Width: 720, Height: 600, Theme: theme, Icon: mark, Frame: a.view.frame})
 	if err != nil {
-		notify(a.bus, "filedir Sync cannot open its window", err.Error())
+		notify(a.bus, "FileDirector Sync cannot open its window", err.Error())
 		fmt.Fprintln(os.Stderr, program+":", err)
 		return
 	}
@@ -1007,49 +1006,6 @@ func (a *app) redraw() {
 	if a.win != nil {
 		a.win.Invalidate()
 	}
-}
-
-// prefersDark asks the desktop (KDE and GNOME both answer), and reads KDE's own settings if it does not.
-func (a *app) prefersDark() bool {
-	if a.bus != nil {
-		out, err := a.bus.Call("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "Read", "ss",
-			"org.freedesktop.appearance", "color-scheme")
-		if err == nil && len(out) == 1 {
-			value := out[0]
-			for {
-				inner, ok := value.(dbus.Variant)
-				if !ok {
-					break
-				}
-				value = inner.Value
-			}
-			if n, ok := value.(uint32); ok && n != 0 {
-				return n == 1
-			}
-		}
-	}
-	b, err := os.ReadFile(filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), "kdeglobals"))
-	return err == nil && darkKDE(string(b))
-}
-
-// darkKDE: the window background of KDE's colour scheme is dark.
-func darkKDE(globals string) bool {
-	section := ""
-	for _, line := range strings.Split(globals, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "[") {
-			section = line
-		} else if v, ok := strings.CutPrefix(line, "BackgroundNormal="); ok && section == "[Colors:Window]" {
-			var c color.RGBA
-			parts := strings.Split(v, ",")
-			if len(parts) < 3 {
-				return false
-			}
-			c.R, c.G, c.B = byte(atoi(parts[0])), byte(atoi(parts[1])), byte(atoi(parts[2]))
-			return int(c.R)*3+int(c.G)*6+int(c.B) < 1280
-		}
-	}
-	return false
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }

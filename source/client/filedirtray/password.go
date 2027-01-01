@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || windows
 
 package main
 
@@ -91,7 +91,7 @@ func (a *app) signInAgain() bool {
 				p.store.Delete()
 			}
 		}
-		a.once("signin", "Sign in again", "filedir no longer accepts your password. Open filedir Sync.")
+		a.once("signin", "Sign in again", "filedir no longer accepts your password. Open FileDirector Sync.")
 		return false
 	case err != nil:
 		return false // the network, or the server is busy: the next pass tries again

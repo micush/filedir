@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -176,19 +177,14 @@ func TestSyncClient(t *testing.T) {
 		t.Fatalf("read-only: %+v", r)
 	}
 
-	// most of the files gone at once: nothing happens without a say-so; a missing folder is never a deletion
+	// most of the files gone at once: they are deleted like any others; a missing folder is never a deletion
 	for i := range 20 {
 		a.write("many/"+strings.Repeat("m", i+1), "x")
 	}
 	a.sync()
 	os.RemoveAll(filepath.Join(a.s.Pair.Local, "many"))
-	if _, err := a.s.Run(context.Background()); !errors.Is(err, engine.ErrMassDelete) {
-		t.Fatalf("mass delete: %v", err)
-	}
-	is("kept", onServer(e, "many/m"), "x")
-	a.s.AllowDeletes = true
 	a.sync()
-	is("allowed", onServer(e, "many/m"), "(none)")
+	is("deleted", onServer(e, "many/m"), "(none)")
 	os.RemoveAll(filepath.Join(a.s.Pair.Local, ".filedir-sync"))
 	if _, err := a.s.Run(context.Background()); !errors.Is(err, engine.ErrNoFolder) {
 		t.Fatalf("no marker: %v", err)
@@ -337,6 +333,48 @@ func TestSyncClientSubfolders(t *testing.T) {
 		if feed := asked["/api/sync/changes"] > 0; feed != old {
 			t.Fatalf("old %v: the change feed read: %v", old, feed)
 		}
+	}
+}
+
+// A synced folder that is itself a link is synced like any other, and followed links are written through.
+func TestSyncClientLinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("links need rights there")
+	}
+	e := newSiteEnv(t, true)
+	a := newComputer(t, e.site.URL, "pat", "one", "", engine.TLSOptions{})
+	b := newComputer(t, e.site.URL, "pat", "two", "", engine.TLSOptions{})
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(a.s.Pair.Local, link); err != nil {
+		t.Fatal(err)
+	}
+	a.s.Pair.Local = link
+	outside := t.TempDir()
+	os.WriteFile(filepath.Join(outside, "far.txt"), []byte("first"), 0o644)
+	os.Symlink(outside, filepath.Join(link, "away"))
+	a.write("near.txt", "near")
+	a.s.Follow = true
+	sync := func(c *computer) {
+		c.sync()
+		c.sync()
+	}
+	sync(a)
+	sync(b)
+	if got := b.read("away/far.txt"); got != "first" {
+		t.Fatalf("through the link: %q", got)
+	}
+	b.write("away/far.txt", "second, longer")
+	sync(b)
+	sync(a)
+	if got, _ := os.ReadFile(filepath.Join(outside, "far.txt")); string(got) != "second, longer" {
+		t.Fatalf("written where the link leads: %q", got)
+	}
+	// turning it off again deletes nothing anywhere
+	a.s.Follow = false
+	sync(a)
+	sync(b)
+	if b.read("away/far.txt") != "second, longer" || b.read("near.txt") != "near" {
+		t.Fatal("something went")
 	}
 }
 

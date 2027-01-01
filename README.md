@@ -377,3 +377,8 @@ filedir uses Go's standard library only. The GUI's PAM login needs cgo and the P
 ## License
 
 GPL-3.0; see `LICENSE`.
+
+## FileDirector Sync for Windows
+
+Build with `CGO_ENABLED=0 GOOS=windows go build -ldflags="-H windowsgui" -o FileDirectorSync.exe ./client/filedirtray`
+in `source/`. Run the program; Settings adds it to the Start menu and starts it at login.

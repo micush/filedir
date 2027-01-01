@@ -6,20 +6,10 @@ import (
 	"image"
 	"math"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
-
-// Options describe a window.
-type Options struct {
-	Title, Class  string
-	Width, Height int // in points
-	Theme         Theme
-	Icon          []uint32    // _NET_WM_ICON: width, height, ARGB pixels
-	Frame         func(u *UI) // draws everything; called on the window's goroutine only
-}
 
 // Window is one window on the desktop.
 type Window struct {
@@ -68,6 +58,18 @@ const (
 	resourceRoot = 23 // RESOURCE_MANAGER
 )
 
+// Invalidate asks for the window to be drawn again, from any goroutine.
+func (w *Window) Invalidate() { signal(w.poke) }
+
+// Raise brings the window to the front, from any goroutine.
+func (w *Window) Raise() { signal(w.raise) }
+
+// Close ends Run, from any goroutine.
+func (w *Window) Close() { signal(w.quit) }
+
+// Done is closed once the window is gone.
+func (w *Window) Done() <-chan struct{} { return w.done }
+
 // Open shows a window.  Run has to be called for it to be drawn and to answer.
 func Open(o Options) (*Window, error) {
 	regular, bold, err := findFonts(fontDirs())
@@ -115,60 +117,10 @@ func Open(o Options) (*Window, error) {
 	return win, nil
 }
 
-// Invalidate asks for the window to be drawn again, from any goroutine.
-func (w *Window) Invalidate() { signal(w.poke) }
-
-// Raise brings the window to the front, from any goroutine.
-func (w *Window) Raise() { signal(w.raise) }
-
-// Close ends Run, from any goroutine.
-func (w *Window) Close() { signal(w.quit) }
-
-// Done is closed once the window is gone.
-func (w *Window) Done() <-chan struct{} { return w.done }
-
-func signal(c chan struct{}) {
-	select {
-	case c <- struct{}{}:
-	default:
-	}
-}
-
-// frame draws once with the input there is.
-func (w *Window) frame() {
-	u := w.u
-	if u.c.img == nil || u.c.img.Rect.Dx() != w.w || u.c.img.Rect.Dy() != w.h {
-		u.c.img = image.NewRGBA(image.Rect(0, 0, w.w, w.h))
-	}
-	u.c.clip = u.c.img.Rect
-	u.W, u.H = int(float64(w.w)/u.Scale), int(float64(w.h)/u.Scale)
-	u.c.fill(u.c.img.Rect, u.T.Back)
-	u.last, u.order = u.order, u.order[:0]
-	w.o.Frame(u)
-}
-
-// draw gives the input to a frame, draws again while that changes things, and shows the result.
+// draw gives the input to a frame and shows the result.
 func (w *Window) draw() error {
 	u := w.u
-	if k := u.key; k != nil && k.Name == "Tab" && len(u.order) > 0 {
-		i := slices.Index(u.order, u.focus)
-		if k.Shift {
-			i = (max(i, 0) - 1 + len(u.order)) % len(u.order)
-		} else {
-			i = (i + 1) % len(u.order)
-		}
-		u.focus, u.key = u.order[i], nil
-		delete(u.edits, u.focus) // the cursor goes to the end
-	}
-	for range 4 {
-		u.again = false
-		w.frame()
-		// what nobody took is gone
-		u.clicked, u.key, u.paste, u.wheel = false, nil, "", 0
-		if !u.again {
-			break
-		}
-	}
+	w.u.paint(w.o.Frame, w.w, w.h)
 	return w.x.put(w.id, w.gc, u.c.img)
 }
 

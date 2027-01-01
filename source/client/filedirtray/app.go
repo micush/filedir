@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || windows
 
 package main
 
@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"filedir/client/dbus"
 	"filedir/client/engine"
 	"filedir/client/window"
 )
@@ -23,7 +22,7 @@ const every = 30 * time.Second
 type app struct {
 	ctx   context.Context
 	quit  context.CancelFunc
-	bus   *dbus.Conn
+	bus   session
 	cfg   *engine.Config
 	dir   string
 	tray  *tray
@@ -46,16 +45,14 @@ type app struct {
 	recent  []happening        // what happened lately, the newest first
 	paused  bool
 	syncing bool
-	current engine.Progress      // the file the pass is on; empty: none
-	trouble string               // what is wrong, shown in the menu
-	blocked map[engine.Pair]bool // stopped for deleting most of the files
-	allow   map[engine.Pair]bool // may delete them, once
-	told    map[string]bool      // said once already
+	current engine.Progress // the file the pass is on; empty: none
+	trouble string          // what is wrong, shown in the menu
+	told    map[string]bool // said once already
 }
 
-func newApp(ctx context.Context, quit context.CancelFunc, bus *dbus.Conn, cfg *engine.Config, dir string) *app {
+func newApp(ctx context.Context, quit context.CancelFunc, bus session, cfg *engine.Config, dir string) *app {
 	a := &app{ctx: ctx, quit: quit, bus: bus, cfg: cfg, dir: dir, watch: newWatcher(), now: make(chan struct{}, 1),
-		pairs: append([]engine.Pair(nil), cfg.Pairs...), user: cfg.User, server: cfg.Server, tls: cfg.TLS, blocked: map[engine.Pair]bool{}, allow: map[engine.Pair]bool{}, told: map[string]bool{}}
+		pairs: append([]engine.Pair(nil), cfg.Pairs...), user: cfg.User, server: cfg.Server, tls: cfg.TLS, told: map[string]bool{}}
 	_, err := os.Stat(filepath.Join(dir, "paused"))
 	a.paused = err == nil
 	a.view = newView(a)
@@ -72,8 +69,6 @@ func (a *app) status() (state, line string) {
 	switch {
 	case !in:
 		return "attention", "Not signed in"
-	case len(a.blocked) > 0:
-		return "attention", "Stopped: many files were deleted"
 	case a.paused:
 		return "paused", "Paused"
 	case a.trouble != "":
@@ -173,15 +168,12 @@ func (a *app) pass(asked bool) {
 	trouble := ""
 	for _, p := range pairs {
 		a.watch.add(p.Local)
-		a.mu.Lock()
-		allow := a.allow[p]
-		a.mu.Unlock()
-		s := &engine.Syncer{Client: client, Pair: p, StateFile: a.cfg.StateFile(p), AllowDeletes: allow, Name: host, Progress: a.progress, Parallel: a.cfg.Transfers()}
+		s := &engine.Syncer{Client: client, Pair: p, StateFile: a.cfg.StateFile(p), Name: host, Progress: a.progress, Parallel: a.cfg.Transfers(), Follow: a.cfg.Follows()}
 		res, err := s.Run(ctx)
 		if errors.Is(err, engine.ErrSignIn) && a.signInAgain() {
 			a.report(p, res)
 			client = a.cfg.Client()
-			s = &engine.Syncer{Client: client, Pair: p, StateFile: a.cfg.StateFile(p), AllowDeletes: allow, Name: host, Progress: a.progress, Parallel: a.cfg.Transfers()}
+			s = &engine.Syncer{Client: client, Pair: p, StateFile: a.cfg.StateFile(p), Name: host, Progress: a.progress, Parallel: a.cfg.Transfers(), Follow: a.cfg.Follows()}
 			res, err = s.Run(ctx)
 		}
 		a.progress(engine.Progress{})
@@ -191,22 +183,11 @@ func (a *app) pass(asked bool) {
 			break
 		}
 		where := p.Local
-		a.mu.Lock()
-		delete(a.allow, p)
-		delete(a.blocked, p) // putting the files back ends it too
-		if errors.Is(err, engine.ErrMassDelete) {
-			a.blocked[p] = true
-		}
-		a.mu.Unlock()
 		switch {
 		case err == nil:
-			a.forget("mass " + where)
 			a.forget("gone " + where)
 			a.forget("trouble " + where)
 			a.forget("signin")
-		case errors.Is(err, engine.ErrMassDelete):
-			a.once("mass "+where, "Syncing stopped for "+filepath.Base(where),
-				"Most of its files were deleted, here or on the server. Nothing was done. Open filedir Sync to go on.")
 		case errors.Is(err, engine.ErrNoFolder):
 			trouble = filepath.Base(where) + ": the folder is not there"
 			a.once("gone "+where, "Folder not found", where+" is not there. Nothing was done.")
@@ -214,7 +195,7 @@ func (a *app) pass(asked bool) {
 			trouble = "Signing in again did not work yet" // no network, or refused: signInAgain says which
 		case errors.Is(err, engine.ErrSignIn):
 			a.cfg.Forget()
-			a.once("signin", "Sign in again", "filedir no longer accepts this sign-in. Open filedir Sync.")
+			a.once("signin", "Sign in again", "filedir no longer accepts this sign-in. Open FileDirector Sync.")
 		default:
 			trouble = filepath.Base(where) + ": " + err.Error()
 			fmt.Fprintln(os.Stderr, where+":", err)
@@ -316,7 +297,7 @@ func (a *app) menu() []item {
 		item{id: idNow, label: "Sync now", enabled: in && !paused && !syncing && len(pairs) > 0, run: a.poke},
 		item{id: idPause, label: "Pause syncing", enabled: true, check: check, run: a.togglePause},
 		item{id: idSep2, sep: true},
-		item{id: idShow, label: "Open filedir Sync", enabled: true, run: a.show},
+		item{id: idShow, label: "Open FileDirector Sync", enabled: true, run: a.show},
 		item{id: idQuit, label: "Quit", enabled: true, run: a.quit})
 }
 
@@ -336,14 +317,6 @@ func (a *app) togglePause() {
 		a.poke()
 	}
 	a.refresh()
-}
-
-// allowDeletes lets the next pass delete most of a folder's files.
-func (a *app) allowDeletes(p engine.Pair) {
-	a.mu.Lock()
-	a.allow[p] = true
-	a.mu.Unlock()
-	a.poke()
 }
 
 // certificate is what has to be settled about a server's certificate before a password goes there.
@@ -451,10 +424,10 @@ func (a *app) unfit(dir string) string {
 	switch {
 	case !filepath.IsAbs(dir):
 		return "Choose a folder."
-	case within(real(home), d):
+	case within(real(home), d) || tooWide(d):
 		return "Choose a folder inside your home folder, not all of it or anything above it."
 	case within(d, real(a.dir)) || within(real(a.dir), d):
-		return "That folder holds the settings of filedir Sync."
+		return "That folder holds the settings of FileDirector Sync."
 	}
 	a.mu.Lock()
 	pairs := slices.Clone(a.pairs)
@@ -484,7 +457,7 @@ func leafName(id, sub string) string {
 	if sub != "" {
 		name = sub
 	}
-	if name = filepath.Base(name); name == "/" || name == "." || name == ".." {
+	if name = filepath.Base(name); name == "/" || name == string(filepath.Separator) || name == "." || name == ".." {
 		return "filedir"
 	}
 	return name
@@ -538,7 +511,6 @@ func (a *app) removeFolder(p engine.Pair) error {
 	})
 	a.mu.Lock()
 	a.pairs = append([]engine.Pair(nil), a.cfg.Pairs...)
-	delete(a.blocked, p)
 	a.trouble = ""
 	a.mu.Unlock()
 	a.note("Stopped syncing " + p.Local)

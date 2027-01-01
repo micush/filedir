@@ -48,7 +48,7 @@ func entry(exe, args, extra string) string {
 	if args != "" {
 		args = " " + args
 	}
-	return "[Desktop Entry]\nType=Application\nName=filedir Sync\nComment=Keep folders the same as on a filedir server\n" +
+	return "[Desktop Entry]\nType=Application\nName=FileDirector Sync\nComment=Keep folders the same as on a filedir server\n" +
 		"Exec=" + execArg(exe) + args + "\nIcon=filedir-sync\nStartupWMClass=" + appID + "\nTerminal=false\nCategories=Network;FileTransfer;\n" + extra
 }
 

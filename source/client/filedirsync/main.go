@@ -23,7 +23,7 @@ const usage = `filedir-sync [--dir DIR] COMMAND
   folders                                               list the server's folders
   add --folder ID [--sub PATH] --local DIR              sync a folder, or a subfolder of it, to DIR
   remove --local DIR                                    stop syncing DIR (nothing is deleted)
-  sync [--allow-deletes]                                one pass over every folder
+  sync                                                  one pass over every folder
   watch [--every 30s]                                   keep syncing
   logout                                                take the sign-in back
 `
@@ -60,7 +60,6 @@ func run(ctx context.Context, args []string) error {
 	folder := fs.String("folder", "", "folder id")
 	sub := fs.String("sub", "", "subfolder")
 	dest := fs.String("local", "", "directory on this computer")
-	allow := fs.Bool("allow-deletes", false, "go on although most files would be deleted")
 	every := fs.Duration("every", 30*time.Second, "time between passes")
 	if err := fs.Parse(top.Args()[1:]); err != nil {
 		return err
@@ -181,7 +180,7 @@ func run(ctx context.Context, args []string) error {
 		for {
 			var failed error
 			for _, p := range cfg.Pairs {
-				s := &engine.Syncer{Client: client, Pair: p, StateFile: cfg.StateFile(p), AllowDeletes: *allow, Name: host, Parallel: cfg.Transfers()}
+				s := &engine.Syncer{Client: client, Pair: p, StateFile: cfg.StateFile(p), Name: host, Parallel: cfg.Transfers(), Follow: cfg.Follows()}
 				res, err := s.Run(ctx)
 				report(p, res)
 				if err != nil {

@@ -21,8 +21,10 @@ type Config struct {
 	// Parallel is how many files are sent or fetched at once; 0: not chosen.
 	Parallel int `json:"parallel,omitempty"`
 	// UpMbps and DownMbps limit how fast files are sent and fetched; 0: no limit.
-	UpMbps   int `json:"up_mbps,omitempty"`
-	DownMbps int `json:"down_mbps,omitempty"`
+	UpMbps int `json:"up_mbps,omitempty"`
+	// FollowLinks: sync what symbolic links lead to.
+	FollowLinks bool `json:"follow_links,omitempty"`
+	DownMbps    int  `json:"down_mbps,omitempty"`
 
 	mu      sync.Mutex
 	dir     string
@@ -45,6 +47,13 @@ func (c *Config) SetLimits(up, down int) error {
 		c.up.SetMbps(c.UpMbps)
 		c.down.SetMbps(c.DownMbps)
 	})
+}
+
+// Follows says whether symbolic links are followed.
+func (c *Config) Follows() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.FollowLinks
 }
 
 // How many files may move at once, and how many do unless chosen.

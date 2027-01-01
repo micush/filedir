@@ -20,12 +20,12 @@ import (
 )
 
 const (
-	title    = "filedir Sync"
+	title    = "FileDirector Sync"
 	appPath  = dbus.ObjectPath("/io/filedir/Sync")
 	appIface = "io.filedir.Sync"
 )
 
-const usage = `filedir-tray                 open filedir Sync (the tray icon)
+const usage = `filedir-tray                 open FileDirector Sync (the tray icon)
 filedir-tray install         add it to the applications and start it at login
 filedir-tray uninstall       take that back (settings and files stay)
 filedir-tray quit            end the one that is running
@@ -35,7 +35,7 @@ func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, program+":", err)
 		if bus, berr := dbus.SessionBus(); berr == nil { // started from a menu, nobody reads the line above
-			notify(bus, "filedir Sync cannot start", err.Error())
+			notify(bus, "FileDirector Sync cannot start", err.Error())
 		}
 		os.Exit(1)
 	}
@@ -135,7 +135,7 @@ func run(args []string) error {
 		go func() {
 			time.Sleep(20 * time.Second) // the panel may still be starting
 			if !a.tray.register() {
-				a.once("no tray", "filedir Sync is running", "This desktop shows no tray icon. Open filedir Sync from your applications to change settings.")
+				a.once("no tray", "FileDirector Sync is running", "This desktop shows no tray icon. Open FileDirector Sync from your applications to change settings.")
 			}
 		}()
 	}

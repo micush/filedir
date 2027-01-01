@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -54,9 +56,6 @@ type Result struct {
 	Skipped                             []string // what could not be synced, and why
 }
 
-// ErrMassDelete: the pass would remove most of the files.  It does nothing until it is run with AllowDeletes.
-var ErrMassDelete = errors.New("this would delete most of the files; nothing was done")
-
 // ErrNoFolder: the directory is not the one that was set up (not mounted, moved, emptied).
 var ErrNoFolder = errors.New("the folder here is not there; nothing was done")
 
@@ -70,13 +69,13 @@ type Progress struct {
 
 // Syncer keeps one pair.
 type Syncer struct {
-	Client       *Client
-	Pair         Pair
-	StateFile    string // outside the synced folder
-	AllowDeletes bool
-	Name         string         // this computer, for the names of conflict copies
-	Progress     func(Progress) // if set, told of each file as it is taken up, and of what is left when one is done
-	Parallel     int            // how many files are sent or fetched at once; under 2: one
+	Client    *Client
+	Pair      Pair
+	StateFile string         // outside the synced folder
+	Name      string         // this computer, for the names of conflict copies
+	Progress  func(Progress) // if set, told of each file as it is taken up, and of what is left when one is done
+	Parallel  int            // how many files are sent or fetched at once; under 2: one
+	Follow    bool           // sync what symbolic links lead to; otherwise links are left alone
 
 	st      state
 	ro      bool
@@ -252,49 +251,87 @@ func (s *Syncer) leftOut(name string, dir bool) bool {
 func (s *Syncer) scan() (map[string]seen, map[string]bool, error) {
 	here := map[string]seen{}
 	blind := map[string]bool{} // could not be read: left entirely alone
-	err := filepath.WalkDir(s.Pair.Local, func(p string, d fs.DirEntry, werr error) error {
-		rel, _ := filepath.Rel(s.Pair.Local, p)
-		rel = filepath.ToSlash(rel)
-		if rel == "." {
-			return werr
-		}
-		if s.leftOut(rel, d != nil && d.IsDir()) {
-			if d != nil && d.IsDir() {
-				return filepath.SkipDir
+	root, err := filepath.EvalSymlinks(s.Pair.Local)
+	if err != nil {
+		return nil, nil, err
+	}
+	// where links have been followed to: nothing is read twice, so that no link leads round in a circle
+	taken := []string{root}
+	ignored := func(rel string, why string) {
+		blind[rel] = true
+		s.skip(rel, why)
+	}
+	var walk func(dir, prefix string) error
+	walk = func(dir, prefix string) error {
+		return filepath.WalkDir(dir, func(p string, d fs.DirEntry, werr error) error {
+			rel, _ := filepath.Rel(dir, p)
+			rel = filepath.ToSlash(rel)
+			if rel == "." {
+				return werr
 			}
-			return nil
-		}
-		if werr != nil {
-			blind[rel] = true
-			s.skip(rel, werr.Error())
-			if d != nil && d.IsDir() {
-				return filepath.SkipDir
+			rel = path.Join(prefix, rel)
+			if s.leftOut(rel, d != nil && d.IsDir()) {
+				if d != nil && d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
+			if werr != nil {
+				ignored(rel, werr.Error())
+				if d != nil && d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() {
+				here[rel] = seen{Rev: revDir}
+				return nil
+			}
+			info, err := d.Info()
+			if err == nil && s.Follow && info.Mode()&fs.ModeSymlink != 0 {
+				if info, err = os.Stat(p); err != nil {
+					ignored(rel, "a link that leads nowhere")
+					return nil
+				}
+				to, err := filepath.EvalSymlinks(p)
+				if err != nil || inside(to, filepath.Join(root, metaDir)) {
+					ignored(rel, "a link that cannot be followed")
+					return nil
+				}
+				if info.IsDir() {
+					if s.leftOut(rel, true) {
+						return nil
+					}
+					if slices.ContainsFunc(taken, func(t string) bool { return inside(to, t) || inside(t, to) }) {
+						ignored(rel, "a link to something that is synced already")
+						return nil
+					}
+					taken = append(taken, to)
+					here[rel] = seen{Rev: revDir}
+					if err := walk(to, rel); err != nil {
+						ignored(rel, err.Error())
+					}
+					return nil
+				}
+			}
+			if err != nil || !info.Mode().IsRegular() {
+				ignored(rel, "not a plain file")
+				return nil
+			}
+			if b, ok := s.st.Base[rel]; ok && b.Rev != revDir && b.Size == info.Size() && b.ModNs == info.ModTime().UnixNano() {
+				here[rel] = b
+				return nil
+			}
+			rev, st, err := revOfFile(p)
+			if err != nil {
+				ignored(rel, err.Error())
+				return nil
+			}
+			here[rel] = seen{rev, st.Size(), st.ModTime().UnixNano()}
 			return nil
-		}
-		if d.IsDir() {
-			here[rel] = seen{Rev: revDir}
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() {
-			blind[rel] = true
-			s.skip(rel, "not a plain file")
-			return nil
-		}
-		if b, ok := s.st.Base[rel]; ok && b.Rev != revDir && b.Size == info.Size() && b.ModNs == info.ModTime().UnixNano() {
-			here[rel] = b
-			return nil
-		}
-		rev, st, err := revOfFile(p)
-		if err != nil {
-			blind[rel] = true
-			s.skip(rel, err.Error())
-			return nil
-		}
-		here[rel] = seen{rev, st.Size(), st.ModTime().UnixNano()}
-		return nil
-	})
+		})
+	}
+	err = walk(root, "")
 	return here, blind, err
 }
 
@@ -365,6 +402,10 @@ type step struct {
 // Run makes one pass.
 func (s *Syncer) Run(ctx context.Context) (Result, error) {
 	s.res = Result{}
+	// the folder itself may be a link: it is where it leads that is synced, and walking a link finds nothing
+	if r, err := filepath.EvalSymlinks(s.Pair.Local); err == nil {
+		s.Pair.Local = r
+	}
 	if err := s.load(); err != nil {
 		return s.res, err
 	}
@@ -404,7 +445,6 @@ func (s *Syncer) Run(ctx context.Context) (Result, error) {
 	}
 	folded := map[string]string{} // Windows and macOS take names that differ in case for one file
 	var steps []step
-	removals, files := 0, 0
 	for _, n := range sortedKeys(names) {
 		if blind[n] || underBlind(n, blind) {
 			continue
@@ -429,18 +469,9 @@ func (s *Syncer) Run(ctx context.Context) (Result, error) {
 			}
 		}
 		st := step{n, decide(here[n].Rev, there, base.Rev, known), here[n], there, base.Rev}
-		if base.Rev != "" && base.Rev != revDir {
-			files++
-		}
-		if (st.act == actDeleteHere || st.act == actDeleteThere) && base.Rev != revDir {
-			removals++
-		}
 		if st.act != actNone {
 			steps = append(steps, st)
 		}
-	}
-	if !s.AllowDeletes && removals > 10 && removals*2 > files {
-		return s.res, fmt.Errorf("%w (%d of %d)", ErrMassDelete, removals, files)
 	}
 	// deletions last and deepest first, so that a folder is empty when its turn comes; the rest from the top down
 	isDel := func(a action) bool { return a == actDeleteHere || a == actDeleteThere }
@@ -611,7 +642,78 @@ func underBlind(name string, blind map[string]bool) bool {
 	return false
 }
 
-// disk is the path of a name, after checking that no directory on the way is a link that leads elsewhere.
+// inside: a is b, or is in it.
+func inside(a, b string) bool {
+	rel, err := filepath.Rel(b, a)
+	return err == nil && (rel == "." || filepath.IsLocal(rel))
+}
+
+// stat looks at what is at p: at what a link leads to when links are followed, otherwise at the link.
+func (s *Syncer) stat(p string) (os.FileInfo, error) {
+	if s.Follow {
+		return os.Stat(p)
+	}
+	return os.Lstat(p)
+}
+
+// move renames, and copies where a followed link leads to another disk.
+func move(from, to string) error {
+	err := os.Rename(from, to)
+	if err == nil || !crossDevice(err) {
+		return err
+	}
+	st, err := os.Lstat(from)
+	if err != nil {
+		return err
+	}
+	switch {
+	case st.Mode()&fs.ModeSymlink != 0:
+		target, err := os.Readlink(from)
+		if err != nil {
+			return err
+		}
+		if err := os.Symlink(target, to); err != nil {
+			return err
+		}
+	case st.Mode().IsRegular():
+		// the name is one that is never synced, should the program stop halfway
+		tmp := filepath.Join(filepath.Dir(to), ".~lock.filedir-"+filepath.Base(to))
+		if err := copyFile(from, tmp, st); err != nil {
+			os.Remove(tmp)
+			return err
+		}
+		if err := os.Rename(tmp, to); err != nil {
+			os.Remove(tmp)
+			return err
+		}
+	default:
+		return errors.New("a folder cannot be moved to another disk")
+	}
+	return os.Remove(from)
+}
+
+func copyFile(from, to string, st os.FileInfo) error {
+	in, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(to, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, st.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Chtimes(to, st.ModTime(), st.ModTime())
+}
+
+// disk is the path of a name, after checking that every step on the way is a directory: a link counts as one only
+// when links are followed.
 func (s *Syncer) disk(name string) (string, error) {
 	p := s.Pair.Local
 	parts := strings.Split(name, "/")
@@ -620,7 +722,7 @@ func (s *Syncer) disk(name string) (string, error) {
 		if i == len(parts)-1 {
 			break
 		}
-		st, err := os.Lstat(p)
+		st, err := s.stat(p)
 		if os.IsNotExist(err) {
 			continue
 		}
@@ -635,8 +737,8 @@ func (s *Syncer) disk(name string) (string, error) {
 }
 
 // untouched says what is at p is still what the scan saw.
-func untouched(p string, was seen) bool {
-	st, err := os.Lstat(p)
+func (s *Syncer) untouched(p string, was seen) bool {
+	st, err := s.stat(p)
 	switch {
 	case was.Rev == revNone:
 		return os.IsNotExist(err)
@@ -654,7 +756,7 @@ func (s *Syncer) trash(name, p string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return local(err)
 	}
-	if err := os.Rename(p, dst); err != nil {
+	if err := move(p, dst); err != nil {
 		return local(err)
 	}
 	return nil
@@ -738,7 +840,7 @@ func (s *Syncer) do(ctx context.Context, st step) error {
 	case actDownload:
 		return s.take(ctx, st, p, agree)
 	case actDeleteHere:
-		if !untouched(p, st.here) {
+		if !s.untouched(p, st.here) {
 			return errMoved
 		}
 		if st.here.Rev == revDir {
@@ -781,7 +883,7 @@ func (s *Syncer) do(ctx context.Context, st step) error {
 			s.skip(st.name, "a file on one side and a folder on the other; rename one of them")
 			return nil
 		}
-		if !untouched(p, st.here) {
+		if !s.untouched(p, st.here) {
 			return errMoved
 		}
 		ext := filepath.Ext(p)
@@ -810,7 +912,7 @@ func safeName(n string) string {
 func (s *Syncer) take(ctx context.Context, st step, p string, agree func(seen)) error {
 	if st.there == revDir {
 		if st.here.Rev != revNone && st.here.Rev != revDir {
-			if !untouched(p, st.here) {
+			if !s.untouched(p, st.here) {
 				return errMoved
 			}
 			if err := s.trash(st.name, p); err != nil {
@@ -846,7 +948,15 @@ func (s *Syncer) take(ctx context.Context, st step, p string, agree func(seen)) 
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return local(err)
 	}
-	if !untouched(p, st.here) { // edited while the download ran
+	// a file that is a followed link is written where it leads, and stays a link
+	if s.Follow {
+		if l, err := os.Lstat(p); err == nil && l.Mode()&fs.ModeSymlink != 0 {
+			if to, err := filepath.EvalSymlinks(p); err == nil {
+				p = to
+			}
+		}
+	}
+	if !s.untouched(p, st.here) { // edited while the download ran
 		return errMoved
 	}
 	mode := os.FileMode(0o644)
@@ -859,7 +969,7 @@ func (s *Syncer) take(ctx context.Context, st step, p string, agree func(seen)) 
 		}
 	}
 	os.Chmod(part, mode)
-	if err := os.Rename(part, p); err != nil {
+	if err := move(part, p); err != nil {
 		return local(err)
 	}
 	info, err := os.Lstat(p)
@@ -888,7 +998,7 @@ func (s *Syncer) give(ctx context.Context, st step, p, base string, agree func(s
 		s.skip(st.name, "larger than the folder allows")
 		return nil
 	}
-	if !untouched(p, st.here) {
+	if !s.untouched(p, st.here) {
 		return errMoved
 	}
 	if err := s.Client.upload(ctx, s.Pair.Folder, s.remoteName(st.name), p, st.here.Size, base, st.here.Rev); err != nil {

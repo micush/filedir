@@ -24,3 +24,6 @@ func Lock(dir string) (release func(), err error) {
 	}
 	return func() { f.Close() }, nil
 }
+
+// crossDevice: a rename failed because the two places are on different disks.
+func crossDevice(err error) bool { return errors.Is(err, syscall.EXDEV) }
