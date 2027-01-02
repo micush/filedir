@@ -1,5 +1,17 @@
 # Changelog
 
+## [v182] - 2027-01-01 — Empty trash works on the files site
+
+### Fixed
+- **Empty trash** on the files site showed "request failed": the request that asks how much is in the trash was not served there (since v178).
+
+### Verified
+- All release checks. Empty trash driven in a browser on the files site and the admin page.
+- A new test fails if the Files page asks for an address the files site does not serve.
+
+### Not verified
+- The real cluster.
+
 ## [v181] - 2027-01-01 — Ignore patterns for private folders; "Folders" is now "Public Folders"
 
 ### Added

@@ -133,6 +133,7 @@ func (w *WebServer) FilesSiteHandler() http.Handler {
 	mux.Handle("POST /api/files/rename", authed(w.handleFilesRename))
 	mux.Handle("POST /api/files/delete", authed(w.handleFilesDelete))
 	// the trash of one's own private folder (trashRefused keeps the shared one to the management GUI)
+	mux.Handle("GET /api/files/trash", authed(w.HandleFilesTrash))
 	mux.Handle("GET /api/files/trash/list", authed(w.handleFilesTrashList))
 	mux.Handle("POST /api/files/trash/restore", authed(w.handleFilesTrashRestore))
 	mux.Handle("POST /api/files/trash/delete", authed(w.handleFilesTrashDelete))
