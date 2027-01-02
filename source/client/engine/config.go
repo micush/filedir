@@ -17,6 +17,8 @@ type Config struct {
 	Token  string     `json:"token,omitempty"`
 	TLS    TLSOptions `json:"tls"`
 	Pairs  []Pair     `json:"pairs,omitempty"`
+	// NoPrivate: accounts (server and owner) whose private folder the person chose not to sync here.
+	NoPrivate map[string]bool `json:"no_private,omitempty"`
 	// InKeyring: the token is in the desktop's keyring and not in this file.
 	InKeyring bool `json:"in_keyring,omitempty"`
 	// Parallel is how many files are sent or fetched at once; 0: not chosen.

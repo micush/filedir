@@ -58,7 +58,8 @@ const excludeHint = "*.iso, node_modules/"
 
 type addForm struct {
 	folders []string
-	folder  int // -1: not picked
+	folder  int    // -1: not picked
+	want    string // the folder to pick when the list comes
 	subs    []string
 	finding bool // the folders inside are being listed
 	sub     int  // 0: all of it
@@ -173,9 +174,10 @@ func (v *view) statusTab(u *window.UI, y, w int) int {
 	state, line := a.status()
 	in := a.signedIn()
 	a.mu.Lock()
-	paused, syncing, pairs, recent := a.paused, a.syncing, len(a.pairs), slices.Clone(a.recent)
+	paused, syncing, recent := a.paused, a.syncing, slices.Clone(a.recent)
 	current := a.current
 	a.mu.Unlock()
+	pairs := len(a.active())
 
 	kind, col := "ok", u.T.Good
 	switch {
@@ -255,7 +257,7 @@ func (v *view) foldersTab(u *window.UI, y, w int) int {
 		return v.addCard(u, y, w)
 	}
 	a.mu.Lock()
-	pairs := slices.Clone(a.pairs)
+	pairs, private, full := slices.Clone(a.pairs), a.private, a.full
 	a.mu.Unlock()
 	y = v.failed(u, 20, y, w, v.problem)
 	if u.Button("add", window.Rect{X: 20, Y: y, W: u.ButtonWidth("Add a folder"), H: 34}, "Add a folder", window.Primary, v.busy == "") {
@@ -263,6 +265,20 @@ func (v *view) foldersTab(u *window.UI, y, w int) int {
 		return y + 46
 	}
 	y += 46
+	if private.blocked != "" {
+		u.Card(window.Rect{X: 20, Y: y, W: w, H: 112})
+		u.Text(40, y+14, "private: not synced", 16, true, u.T.Text)
+		u.Text(40, y+40, u.Fit(private.blocked+" is in use.", w-40, 13, false, true), 13, false, u.T.Warn)
+		cw := u.ButtonWidth("Choose folder")
+		if u.Button("choose private", window.Rect{X: 40, Y: y + 66, W: cw, H: 34}, "Choose folder", window.Primary, v.busy == "") {
+			v.startAdd()
+			v.add.want, v.add.typed = engine.PrivateID, true
+		}
+		if u.Button("no private", window.Rect{X: 48 + cw, Y: y + 66, W: u.ButtonWidth("Don't sync"), H: 34}, "Don't sync", window.Normal, v.busy == "") {
+			v.fail(a.declinePrivate())
+		}
+		y += 124
+	}
 	for _, p := range pairs {
 		p := p // Go 1.20 has one p for the whole loop
 		key := "remove " + p.Local
@@ -306,11 +322,23 @@ func (v *view) foldersTab(u *window.UI, y, w int) int {
 		room := w - 80 - ow - rw - 36
 		u.Text(94, y+14, u.Fit(filepath.Base(p.Local), room, 16, true, false), 16, true, u.T.Text)
 		u.Text(94, y+40, u.Fit(p.Local, room, 13, false, true), 13, false, u.T.Dim)
-		from := "Server: " + p.Folder
+		from, colour := "Server: "+p.Folder, u.T.Dim
 		if p.Sub != "" {
 			from += " › " + p.Sub
 		}
-		u.Text(94, y+61, u.Fit(from, room, 13, false, false), 13, false, u.T.Dim)
+		if p.Folder == engine.PrivateID && p.Owner != "" && private.known {
+			switch {
+			case private.owner == "":
+				from, colour = "Off on the server. Not synced.", u.T.Warn
+			case private.owner != p.Owner:
+				from, colour = "Another account's. Not synced.", u.T.Warn
+			case full > 0:
+				from, colour = fullLine(full), u.T.Bad
+			default:
+				from += " · " + spaceUsed(private.used, private.limit)
+			}
+		}
+		u.Text(94, y+61, u.Fit(from, room, 13, false, false), 13, false, colour)
 		if u.Button("open "+p.Local, window.Rect{X: 20 + w - rw - ow - 24, Y: y + 28, W: ow, H: 34}, "Open", window.Normal, true) {
 			open(p.Local)
 		}
@@ -361,6 +389,8 @@ func (v *view) startAdd() {
 			f.problem = "Cannot list the folders: " + err.Error()
 		case len(list) == 0:
 			f.problem = "The server has no folders for this account."
+		case f.want != "" && slices.Index(list, f.want) >= 0:
+			v.pickFolder(f, slices.Index(list, f.want))
 		case len(list) == 1:
 			v.pickFolder(f, 0)
 		}

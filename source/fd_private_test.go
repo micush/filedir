@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -308,7 +309,7 @@ func TestPrivateNameMovedAside(t *testing.T) {
 func TestPrivateOff(t *testing.T) {
 	e := newSiteEnv(t, true)
 	pc := newComputer(t, e.site.URL, "pat", "one", "", engine.TLSOptions{})
-	pc.s.Pair.Folder = "private"
+	pc.s.Pair.Folder, pc.s.Pair.Owner = "private", "local-pat"
 	pc.write("mine.txt", "mine")
 	pc.sync()
 	off := atomic.Bool{}
@@ -411,5 +412,82 @@ func TestPrivateBaseMoved(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(first, "local-pat")); err == nil {
 		t.Fatal("made afresh")
+	}
+}
+
+// The real client: one account's private directory is never sent to another's, and a full folder is counted.
+func TestPrivateClient(t *testing.T) {
+	e := newSiteEnv(t, true)
+	pat := newComputer(t, e.site.URL, "pat", "one", "", engine.TLSOptions{})
+	list, _, err := pat.s.Client.Folders(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, ok := engine.Private(list)
+	if !ok || f.Owner != "local-pat" || f.Limit != 10<<30 {
+		t.Fatalf("%+v", list)
+	}
+	pat.s.Pair.Folder, pat.s.Pair.Owner = "private", f.Owner
+	pat.write("mine.txt", "mine")
+	pat.sync()
+
+	alice := newComputer(t, e.site.URL, "alice", "two", "", engine.TLSOptions{})
+	pat.write("later.txt", "also mine")
+	other := &engine.Syncer{Client: alice.s.Client, Pair: pat.s.Pair, StateFile: pat.s.StateFile, Name: "two"}
+	if _, err := other.Run(context.Background()); !errors.Is(err, engine.ErrNotYours) {
+		t.Fatalf("synced for another account: %v", err)
+	}
+	other.Pair.Owner = "" // nor one that does not say whose it is
+	if _, err := other.Run(context.Background()); !errors.Is(err, engine.ErrNotYours) {
+		t.Fatalf("synced without an owner: %v", err)
+	}
+	for _, name := range []string{"mine.txt", "later.txt"} {
+		if _, err := os.Stat(filepath.Join(files.FdSvc.PrivateBaseForTest(), "local-alice", name)); err == nil {
+			t.Fatalf("%s reached alice's folder", name)
+		}
+	}
+
+	big := filepath.Join(files.FdSvc.PrivateBaseForTest(), "local-pat", "big")
+	fh, err := os.Create(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fh.Truncate(1 << 30)
+	fh.Close()
+	folder, err := files.FdSvc.PrivateFolder("local-pat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder.F.Scan()
+	old := files.FdSvc.CfgFn
+	files.FdSvc.CfgFn = func() core.FilesConfig {
+		cfg := old()
+		cfg.PrivateLimits = map[string]int{"local-pat": 1}
+		return cfg
+	}
+	pat.s.Pair.Exclude = "big" // not fetched here
+	r := pat.sync()
+	if engine.Full(r) != 1 {
+		t.Fatalf("%+v", r)
+	}
+	if pat.read("later.txt") != "also mine" {
+		t.Fatal("the file that did not fit is gone")
+	}
+}
+
+// With a root folder, the private folder is no part of it: not in its listing, not under it on the disk.
+func TestPrivateNotInRoot(t *testing.T) {
+	e := newSiteEnv(t, true)
+	root := filepath.Join(t.TempDir(), "shared")
+	files.FdSvc.CfgFn = func() core.FilesConfig {
+		return core.FilesConfig{Folders: []core.FolderCfg{{ID: core.FdRootID, Path: root}}}
+	}
+	files.FdSvc.Reconcile()
+	c := &siteClient{e: e}
+	c.login("pat", "pw")
+	_, st, _ := c.req(e.site.URL, "GET", "/api/files/status", nil)
+	code, b, _ := c.req(e.site.URL, "GET", "/api/files/list?folder=%2F", nil)
+	if code != 200 || bytes.Contains(b, []byte(`"private"`)) || !bytes.Contains(st, []byte(`"private"`)) {
+		t.Fatalf("%d %s / %s", code, b, st)
 	}
 }

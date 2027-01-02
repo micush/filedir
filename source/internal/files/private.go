@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -108,6 +109,9 @@ func (s *FdService) PrivateFolder(key string) (*FdFolder, error) {
 		return nil, fmt.Errorf("the private folders are being moved")
 	}
 	path := filepath.Join(base, key)
+	if s.privateStale(key, path) {
+		return nil, fmt.Errorf("the folder is being deleted")
+	}
 	if f := s.private[key]; f != nil && f.Cfg.Path == path {
 		return f, nil
 	} else if f != nil {
@@ -127,7 +131,12 @@ func (s *FdService) PrivateFolder(key string) (*FdFolder, error) {
 	// as its owner having deleted everything.
 	db := filepath.Join(s.stateFiles(), "files-private", key)
 	had, _ := os.ReadDir(db)
-	fc := core.FolderCfg{ID: "~" + key, Path: path, Ignore: ignore, IgnorePerms: true}
+	gen := s.privateGen(key)
+	if len(had) == 0 {
+		gen = s.config().PrivateDeleted[key]
+	}
+	// The name the other nodes know it by tells a folder made since a deletion from the one deleted.
+	fc := core.FolderCfg{ID: "~" + privateName(key, gen), Path: path, Ignore: ignore, IgnorePerms: true}
 	f, err := filesync.Open(filesync.Config{
 		ID: fc.ID, Root: path, DBDir: db, Node: filesync.NodeID(s.SelfID()),
 		Ignore: fc.Ignore, IgnorePerms: true, MaxUsedPct: s.config().DiskPct(), Create: len(had) == 0,
@@ -142,6 +151,12 @@ func (s *FdService) PrivateFolder(key string) (*FdFolder, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(had) == 0 && gen != 0 {
+		if err := os.WriteFile(filepath.Join(db, privateGenNote), []byte(strconv.FormatInt(gen, 10)), 0o600); err != nil {
+			f.Close()
+			return nil, err
+		}
+	}
 	nf := &FdFolder{Cfg: fc, F: f, pct: s.config().DiskPct(), peers: map[string]*fdPeerState{}, svc: s}
 	if s.private == nil {
 		s.private = map[string]*FdFolder{}
@@ -153,9 +168,13 @@ func (s *FdService) PrivateFolder(key string) (*FdFolder, error) {
 
 // getAny is Get for the other nodes, which keep private folders in step too.
 func (s *FdService) getAny(id string) *FdFolder {
-	if key, private := strings.CutPrefix(id, "~"); private {
+	if name, private := strings.CutPrefix(id, "~"); private {
+		key, gen, ok := s.wantedPrivate(name)
+		if !ok {
+			return nil
+		}
 		f, err := s.PrivateFolder(key)
-		if err != nil {
+		if err != nil || s.privateGen(key) != gen {
 			return nil
 		}
 		return f
@@ -175,8 +194,82 @@ func (s *FdService) PrivateKeys() []string {
 	return out
 }
 
+// privateGenNote, in a private folder's index, is the deletion it was made after.
+const privateGenNote = "gen"
+
+func privateName(key string, gen int64) string {
+	if gen == 0 {
+		return key
+	}
+	return key + "#" + strconv.FormatInt(gen, 10)
+}
+
+// wantedPrivate reads the name another node uses for a private folder, and refuses one from before its deletion.
+func (s *FdService) wantedPrivate(name string) (key string, gen int64, ok bool) {
+	key, g, _ := strings.Cut(name, "#")
+	gen, _ = strconv.ParseInt(g, 10, 64)
+	return key, gen, gen >= s.config().PrivateDeleted[key]
+}
+
+func (s *FdService) privateGen(key string) int64 {
+	b, _ := os.ReadFile(filepath.Join(s.stateFiles(), "files-private", key, privateGenNote))
+	n, _ := strconv.ParseInt(string(b), 10, 64)
+	return n
+}
+
+// privateStale says that what is on this disk for key was deleted and is still to be removed.
+func (s *FdService) privateStale(key, path string) bool {
+	at := s.config().PrivateDeleted[key]
+	if at == 0 || s.privateGen(key) >= at {
+		return false
+	}
+	for _, p := range []string{path, filepath.Join(s.stateFiles(), "files-private", key)} {
+		if _, err := os.Lstat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// purgePrivate removes the private folders that were deleted: the files with their trash, then the index.
+func (s *FdService) purgePrivate() {
+	s.pmu.Lock()
+	moving := s.pmoving
+	s.pmu.Unlock()
+	if moving {
+		return
+	}
+	base := s.privateBase()
+	for key := range s.config().PrivateDeleted {
+		path := filepath.Join(base, key)
+		if _, _, ok := PrivateAccount(key); !ok || !s.privateStale(key, path) {
+			continue
+		}
+		s.Mu.Lock()
+		f := s.private[key]
+		delete(s.private, key)
+		s.Mu.Unlock()
+		if f != nil && f.F != nil {
+			if f.Watch != nil {
+				f.Watch.Close()
+			}
+			f.F.Retire() // a scan under way is waited for
+		}
+		err := os.RemoveAll(path)
+		if err == nil {
+			err = os.RemoveAll(filepath.Join(s.stateFiles(), "files-private", key))
+		}
+		if err != nil {
+			core.Warnf("files: private folder %s is not deleted yet: %v", key, err)
+		} else {
+			core.Infof("files: private folder %s deleted", key)
+		}
+	}
+}
+
 // reconcilePrivate moves the folders if the settings ask for it, and opens those there are on the disk.
 func (s *FdService) reconcilePrivate() {
+	s.purgePrivate()
 	s.movePrivateIfAsked()
 	s.openPrivate()
 }
@@ -211,7 +304,11 @@ func (s *FdService) findPrivate(peers []core.ClusterPeer) {
 			core.Debugf("files: asking %s for its private folders: %v", p.Addr, err) // an older version has none
 			continue
 		}
-		for _, key := range keys {
+		for _, name := range keys {
+			key, _, ok := s.wantedPrivate(name)
+			if !ok {
+				continue // deleted: that node has not removed it yet
+			}
 			if _, err := s.PrivateFolder(key); err != nil {
 				core.Warnf("files: private folder %s: %v", key, err)
 			}
@@ -221,7 +318,11 @@ func (s *FdService) findPrivate(peers []core.ClusterPeer) {
 
 func (s *FdService) peerFilesPrivate(rw http.ResponseWriter, r *http.Request, caller core.ClusterPeer, body []byte) {
 	rw.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(rw).Encode(s.PrivateKeys())
+	names := []string{}
+	for _, key := range s.PrivateKeys() {
+		names = append(names, privateName(key, s.privateGen(key)))
+	}
+	json.NewEncoder(rw).Encode(names)
 }
 
 // moveReservedAside renames what is at the top of the root folder under the name of people's private folders, which
@@ -258,3 +359,6 @@ type FdFolderStatus = fdFolderStatus
 
 // PrivateBaseForTest is where this node keeps the private folders, for the tests of other packages.
 func (s *FdService) PrivateBaseForTest() string { return s.privateBase() }
+
+// GetAnyForTest is the folder another node gets by that name.
+func (s *FdService) GetAnyForTest(id string) *FdFolder { return s.getAny(id) }

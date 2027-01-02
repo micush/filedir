@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sort"
 	"sync"
@@ -54,6 +55,7 @@ type FdFolder struct {
 	rsDirty    bool
 	svc        *FdService
 	converting bool            // a stand-in while the index is converted to the current block hash (convert); f is nil
+	moving     bool            // a stand-in while the folder goes to a new path (movingFolder); f is nil
 	convFailed atomic.Bool     // the conversion did not work
 	dbDir      string          // where the index is, for the stand-in
 	told       bool            // a notice to the other nodes is going out or waiting (tellPeers)
@@ -75,10 +77,12 @@ type FdService struct {
 
 	Mu                 sync.Mutex `json:"-"`
 	cancel             context.CancelFunc
-	Folders            map[string]*FdFolder `json:"-"`
-	private            map[string]*FdFolder // people's private folders, by key; apart, so that nothing that goes through Folders reaches them
-	pmu                sync.Mutex           // the four below
-	pbase              string               // where the private folders are
+	Folders            map[string]*FdFolder   `json:"-"`
+	private            map[string]*FdFolder   // people's private folders, by key; apart, so that nothing that goes through Folders reaches them
+	mmu                sync.Mutex             `json:"-"`
+	moves              map[string]*folderMove `json:"-"`
+	pmu                sync.Mutex             // the four below
+	pbase              string                 // where the private folders are
 	pmoving            bool
 	pfailed, pfailedTo string
 	pfailedAt          time.Time
@@ -226,17 +230,30 @@ func (s *FdService) Reconcile() {
 		}
 	}
 	s.Mu.Unlock()
+	leaving := map[string]*FdFolder{} // folders whose path changed: closed by the move, which waits for a scan first
 	for _, f := range drop {
+		if w, ok := want[f.Cfg.ID]; ok && w.Path != f.Cfg.Path && f.F != nil {
+			leaving[f.Cfg.ID] = f
+			continue
+		}
 		f.close()
 	}
+	s.carryIndexes()
 	for id, fc := range want {
 		if ex := s.Get(id); ex != nil {
 			// a conversion that is done is replaced by the folder itself
-			if !ex.converting || ex.convFailed.Load() || filesync.Migrating(ex.dbDir) {
+			if !ex.moving && (!ex.converting || ex.convFailed.Load() || filesync.Migrating(ex.dbDir)) {
 				continue
 			}
 		}
-		f, err := s.open(fc)
+		f, moving := s.movingFolder(fc, leaving[id])
+		var err error
+		if !moving {
+			if old := leaving[id]; old != nil {
+				old.close() // the same place, written another way
+			}
+			f, err = s.open(fc)
+		}
 		s.Mu.Lock()
 		if err != nil {
 			core.Warnf("files: %s: %v", id, err)
@@ -255,19 +272,64 @@ func fdSameCfg(a, b core.FolderCfg) bool {
 	return bytes.Equal(x, y)
 }
 
-func (s *FdService) open(fc core.FolderCfg) (*FdFolder, error) {
-	dir := "/var/lib/filedir"
+// fdRootNote is the file in an index's directory that says which path the index is of.
+const fdRootNote = "root"
+
+func (s *FdService) indexBase() string {
 	if s.stateDir != "" {
-		dir = s.stateDir
+		return filepath.Join(s.stateDir, "files")
 	}
+	return "/var/lib/filedir/files"
+}
+
+// carryIndexes gives a renamed folder (a new name on the same path) the index it had: without it the folder would show nothing until every
+// file had been read and hashed again.  The note of an index that no folder uses is removed, so a folder added later starts afresh.
+func (s *FdService) carryIndexes() {
+	base, folders := s.indexBase(), s.config().Folders
+	used := map[string]bool{}
+	for _, fc := range folders {
+		used[FdDBName(fc.ID)] = true
+	}
+	old := map[string]string{} // path → an index of it that has lost its name
+	dirs, _ := os.ReadDir(base)
+	for _, d := range dirs {
+		dir := filepath.Join(base, d.Name())
+		if b, err := os.ReadFile(filepath.Join(dir, fdRootNote)); err == nil && !used[d.Name()] && !filesync.Migrating(dir) {
+			old[string(b)] = dir
+		}
+	}
+	for _, fc := range folders {
+		from, dir := old[filepath.Clean(fc.Path)], filepath.Join(base, FdDBName(fc.ID))
+		if from == "" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, "index.jsonl")); !errors.Is(err, os.ErrNotExist) {
+			continue // the new name has an index of its own
+		}
+		os.Remove(dir) // only if empty
+		if err := os.Rename(from, dir); err != nil {
+			core.Warnf("files: %s: the index under the old name could not be kept, every file is read again: %v", fc.ID, err)
+		}
+	}
+	for _, dir := range old {
+		os.Remove(filepath.Join(dir, fdRootNote))
+	}
+}
+
+func (s *FdService) open(fc core.FolderCfg) (*FdFolder, error) {
 	cfg := filesync.Config{
-		ID: fc.ID, Root: fc.Path, DBDir: filepath.Join(dir, "files", FdDBName(fc.ID)), Node: filesync.NodeID(s.SelfID()),
+		ID: fc.ID, Root: fc.Path, DBDir: filepath.Join(s.indexBase(), FdDBName(fc.ID)), Node: filesync.NodeID(s.SelfID()),
 		Ignore: fc.Ignore, IgnorePerms: fc.IgnorePerms, MaxFileSize: int64(fc.MaxFileMB) << 20, MaxUsedPct: s.config().DiskPct(), TrashDays: fc.TrashDays,
 		Create: true, Reserved: fdReserved(fc.ID), Peers: func(name string, v filesync.Vector) []filesync.Source { return s.holders(fc.ID, name, v) },
 		Swarm: s.swarm,
 		Logf:  func(format string, args ...any) { core.Warnf("files: "+fc.ID+": "+format, args...) },
 	}
 	f, err := filesync.Open(cfg)
+	if err == nil || errors.Is(err, filesync.ErrLegacyIndex) {
+		if werr := os.WriteFile(filepath.Join(cfg.DBDir, fdRootNote), []byte(filepath.Clean(fc.Path)), 0o600); werr != nil {
+			core.Warnf("files: %s: %v", fc.ID, werr)
+		}
+	}
 	if errors.Is(err, filesync.ErrLegacyIndex) {
 		return s.convert(fc, cfg), nil
 	}

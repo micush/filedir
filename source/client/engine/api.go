@@ -383,6 +383,11 @@ type Folder struct {
 	ID        string   `json:"id"`
 	Ignore    []string `json:"ignore"`
 	MaxFileMB int      `json:"max_file_mb"`
+	// The account's own private folder: Owner names the account, Used and Limit are in bytes.
+	Private bool   `json:"private"`
+	Owner   string `json:"owner"`
+	Used    int64  `json:"used"`
+	Limit   int64  `json:"limit"`
 }
 
 // Folders lists the server's folders and says whether this account only looks.

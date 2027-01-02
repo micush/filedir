@@ -1,5 +1,42 @@
 # Changelog
 
+## [v179] - 2027-01-01 — FileDirector Sync syncs your private folder by itself
+
+### Added
+- **Configure ▸ Private folders**: right-click a person ▸ **Delete** removes their folder, trash and index from every node.
+- FileDirector Sync adds the account's private folder at `private` in the home folder. A folder there with anything
+  in it is not taken over: the Folders tab asks for another, or **Don't sync**. Removed, it stays removed.
+- The Folders tab shows the space used ("9.6 of 10 GB"), and "Full: 2 files not uploaded" past the limit.
+- A private folder belongs to the account it was set up for: the sync refuses it for any other, and another
+  person's private folder is not put in the same directory.
+- Server: `/api/sync/folders` gives `owner` and `used` for the private folder.
+- `filedir-sync add --folder private` records the account too. The command adds nothing by itself.
+
+### Changed
+- A synced folder renamed or moved: upgrade every node first.
+- A private folder added by hand with v178 is taken as the signed-in account's.
+- The Files page shows `private` above the shared folders, not inside the `/` folder.
+- Upgrade the server first, on every node: with a v178 server nothing is added.
+
+### Fixed
+- Renaming a synced folder (same path) left it showing nothing until every file had been read and hashed again. It now keeps its index.
+- Changing a synced folder's path left the files where they were and could record them as deleted on the other nodes. Each node now moves the folder to the new path; a path with anything in it is refused.
+
+### Verified
+- Renaming keeps the index; a path change moves the folder, and a path with files in it is refused; the copy to
+  another disk (rename made to fail). A deleted private folder is removed and not served again, and a computer
+  syncing it keeps its files. The right-click menu and the saved deletion in a browser.
+- The real sync code against a test server: another account is refused and sends nothing; a full folder is counted.
+- The app's rules against a stand-in server: added once, not into a folder with files, left alone for another
+  account, removed stays removed, off on the server does nothing.
+- The Folders tab drawn on Linux (virtual display): the added folder and the "not synced" card.
+- gofmt, vet, race tests (without filesync/blake3 on arm64), TestSoakConverges, CGO-free tests, the cross-builds,
+  the legacy builds.
+
+### Not verified
+- Windows and macOS, a real cluster (moving and deleting across nodes), a real second disk, Active Directory or
+  single sign-on accounts.
+
 ## [v178] - 2027-01-01 — a private folder for everyone, with a size limit
 
 ### Added

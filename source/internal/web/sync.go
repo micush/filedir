@@ -340,7 +340,8 @@ func (w *WebServer) handleSyncFolders(rw http.ResponseWriter, r *http.Request, w
 		list = append(list, map[string]any{"id": f.Cfg.ID, "ignore": f.Cfg.Ignore, "max_file_mb": f.Cfg.MaxFileMB})
 	}
 	if f := ownFolder(who.private()); f != nil {
-		list = append(list, map[string]any{"id": core.PrivateName, "private": true, "ignore": f.Cfg.Ignore, "max_file_mb": 0, "limit": f.F.Quota()})
+		list = append(list, map[string]any{"id": core.PrivateName, "private": true, "ignore": f.Cfg.Ignore, "max_file_mb": 0,
+			"owner": who.private(), "used": f.F.Used(), "limit": f.F.Quota()})
 	}
 	// put: this server takes a small file in one request; gzip: and files compressed
 	syncOK(rw, map[string]any{"folders": list, "user": who.claims.User, "read_only": who.ro, "put": true, "gzip": true, "version": core.Version()})

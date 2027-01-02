@@ -35,6 +35,8 @@ type Pair struct {
 	Local  string `json:"local"`
 	// Exclude is what this computer leaves out of it: patterns with commas between them (see Patterns).
 	Exclude string `json:"exclude,omitempty"`
+	// Owner is the account a private folder was set up for; it is never synced for another (see Folder.Owner).
+	Owner string `json:"owner,omitempty"`
 }
 
 // seen is a file as both sides last agreed on it, with what its copy here looked like then.
@@ -57,6 +59,9 @@ type Result struct {
 	Conflicts                           []string // the names this computer's versions were kept under
 	Skipped                             []string // what could not be synced, and why
 }
+
+// ErrNotYours: the directory mirrors the private folder of another account than the one signed in.
+var ErrNotYours = errors.New("this is another account's private folder; nothing was done")
 
 // ErrNoFolder: the directory is not the one that was set up (not mounted, moved, emptied).
 var ErrNoFolder = errors.New("the folder here is not there; nothing was done")
@@ -352,6 +357,10 @@ func (s *Syncer) Run(ctx context.Context) (Result, error) {
 	found := false
 	for _, f := range folders {
 		if f.ID == s.Pair.Folder {
+			// before anything is looked at: one account's files must not reach another's private folder
+			if f.Owner != s.Pair.Owner {
+				return s.res, ErrNotYours
+			}
 			found, s.ignore, s.maxSize = true, f.Ignore, int64(f.MaxFileMB)<<20
 		}
 	}

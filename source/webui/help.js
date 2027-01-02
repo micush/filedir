@@ -70,10 +70,11 @@ const FILEDIR_HELP = {
     body: [
       "Everyone who can change files has a folder called `private`, which only they can open: on the Files page, over WebDAV and in FileDirector Sync. It is made at their first sign-in. Read-only accounts have none.",
       ["h", "What you can do here"],
-      ["ul", ["Switch private folders off, or on again.", "Keep them somewhere else.", "Change the size limit for everyone, or for one person."]],
+      ["ul", ["Switch private folders off, or on again.", "Right-click a person ▸ Delete to remove their folder from every node.", "Keep them somewhere else.", "Change the size limit for everyone, or for one person."]],
       "Everything here is saved at once: the box as you click it, a limit as you leave its field or press Enter.",
       ["fields", [["On", "Whether there are private folders at all. On unless unticked. Off, nobody sees or reaches them, and their files stay on the disk; on again, they are back."], ["Base folder", "Where the private folders are kept, the same path on every node. Empty is beside the root folder (shown in grey). Change it and each node moves the folders there; while it does, they cannot be reached. On another disk they are copied, and the originals stay under names ending in `~moved`, for you to remove. It cannot be inside a synced folder."], ["Default limit", "The size limit, in GB, of everyone who has not been given their own. Changing it changes theirs. 10 unless set."], ["Limit (GB)", "One person's own limit. It stays when the default changes. Empty the field to put them back on the default."], ["Used", "What their files add up to. The trash is not counted, so the disk use can be more."]]],
       "Past its limit a folder takes no new files. Nothing is deleted, also when a limit is set below what is there.",
+      "Delete takes the files and their trash and cannot be undone. An account that still exists gets a new, empty folder, and a computer that syncs it sends its own copy there again.",
       "A top-level folder of the shared files that is called `private` is renamed to `private-shared`: the name is reserved.",
     ],
   },
@@ -82,6 +83,7 @@ const FILEDIR_HELP = {
     body: [
       "The folders filedir keeps the same on every node. Each folder has a name and a path; the path is the same on every node. Add a folder here and every node creates it and starts filling it from the others. The list is shared by the cluster.",
       "Every change is saved and applied as you leave a row. There is no Apply button.",
+      "A new name on the same path keeps the folder as it is. A new path makes each node move the folder there; the new path must be missing or empty, or nothing moves. Change one at a time.",
       ["h", "What you can do here"],
       ["ul", ["Add a folder, or pause one. A paused folder is left alone on every node: nothing is scanned or fetched until you switch it back on.", "Leave files out with ignore patterns, such as `*.tmp` or `cache/` (a trailing slash means folders only). What macOS, Windows, Linux desktops and office programs leave behind is always left out and not listed, without a pattern: `.DS_Store`, `._*`, `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems`, `.apdisk`, `.DocumentRevisions-V100`, `.AppleDouble`, `Thumbs.db`, `desktop.ini`, `~$*`, `.~lock.*`, `.directory` and `.Trash-*`.", "Set the largest file that is synced. Larger files are left where they are."]],
       ["fields", [["Stop at disk usage", "How full the disk that holds a folder may become, in percent (10 to 100; empty is 80; 100 turns the limit off). Past it, an upload, a fetch from a URL, a WebDAV write or a file arriving from another node is refused, so the files cannot fill the host's disk. A file that is refused here is retried by the sync when there is room again. It is measured the way `df` does, on each node's own disk, and the same limit applies to every node."]]],

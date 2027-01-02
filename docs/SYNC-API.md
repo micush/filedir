@@ -35,7 +35,7 @@ A file is known by its revision, made from its content: SHA-256 over the size (8
 
 | Call | Answer |
 |---|---|
-| `GET /api/sync/folders` | the folders, their ignore patterns and size limits, and whether this account is read-only. A folder with `private: true` is the account's own: its `id` is `private`, and `limit` is its size limit in bytes. A write past the limit is refused |
+| `GET /api/sync/folders` | the folders, their ignore patterns and size limits, and whether this account is read-only. A folder with `private: true` is the account's own: its `id` is `private`, `owner` names the account, and `used` and `limit` are bytes. A client must not sync a directory it set up for one `owner` with another. A write past the limit answers `507` |
 | `GET /api/sync/changes?folder=&cursor=&path=&limit=` | `entries`, `cursor`, `more`, `reset`. No cursor: everything. `path` (repeatable) keeps only those subfolders. Gzip when asked for |
 | `GET /api/sync/blocks?folder=&path=` | `rev`, `size`, `blocks` (offset, size, hash) |
 | `GET /api/sync/file?folder=&path=` | the file. `Range` fetches a part; with `If-Match: "<rev>"` a changed file answers `412` |

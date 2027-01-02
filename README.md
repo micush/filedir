@@ -102,6 +102,8 @@ It is a single Go program that uses nothing outside the standard library. It sha
 
 **Folders.** Configure ▸ Folders is the list of folders to keep in step. Each has an id, a path on the node, optional ignore patterns, a size limit and a trash retention. The same id on two nodes means the same folder, and the path can differ from node to node.
 
+**Renaming a folder or changing its path.** A new id on the same path keeps the folder's index, so its files are there at once. A new path makes each node move the folder there by itself, trash included; the new path must be missing or empty, otherwise nothing moves and the folder stays closed with the reason until you empty it or change the path back. A move to another disk copies the files and leaves the originals under the old name ending in `~moved`. Do not change the id and the path in one go (that is a new folder, and nothing moves). Upgrade every node before doing either. Sync clients and public links go by the id, so they do not follow a rename.
+
 **Fast transfers between nodes.** A node that needs a file asks every node that has that version for blocks, in parallel, and checks each block's hash as it arrives. If one node fails, it asks another. Big files are shared while they are still on their way: nodes tell each other which blocks they already have and take blocks in different orders, so a new file spreads over all the nodes' uplinks instead of just the first one's. The protocol is our own and does not speak BitTorrent.
 
 **Encryption.** Nodes talk over TLS with pinned certificates, and every request is signed. File traffic has its own port, 4452.
@@ -411,13 +413,17 @@ A change is noticed by a scan every 30 s, and by an immediate scan after anythin
 
 ## Private folders
 
-Everyone who can change files has a folder called `private`, made at their first sign-in. It is on the Files page, over WebDAV (`/dav/private/`) and in the sync clients' list of folders. Only its owner can open it: an administrator cannot, MCP cannot, and no public link can be made to a file in it. (Anyone with root on a node can read the files on its disk.) Read-only accounts have none.
+Everyone who can change files has a folder called `private`, made at their first sign-in. It is on the Files page, over WebDAV (`/dav/private/`) and in FileDirector Sync. Only its owner can open it: an administrator cannot, MCP cannot, and no public link can be made to a file in it. (Anyone with root on a node can read the files on its disk.) Read-only accounts have none.
+
+**In FileDirector Sync** the folder is added by itself, at `private` in your home folder (`%USERPROFILE%\private` on Windows), from version 179 on. If that folder already has something in it, it is left alone and the **Folders** tab asks for another (**Choose folder**) or lets you say **Don't sync**. Removed from the list, it stays removed until you add it again with **Add a folder**. It shows how much of the limit is used, and how many files did not fit. It belongs to the account that set it up: when someone else signs in on the same computer it is not synced, and their folder does not go into the same place. The `filedir-sync` command adds nothing by itself; use `add --folder private`.
 
 **On or off.** Private folders are on unless the **On** box under **Configure ▸ Private folders** is unticked. Off, they are gone from the files site, WebDAV and the sync clients, for everybody, and their files stay on the disk; on again, they are back. The name stays reserved.
 
 **Size limit.** 10 GB each unless changed. Under **Configure ▸ Private folders**, **Default limit** is the limit of everyone without one of their own, and changing it changes theirs. A number in a person's **Limit (GB)** stays when the default changes; empty the field to put them back on the default. Past its limit a folder takes no new files; nothing is deleted. The trash (30 days) is not counted.
 
-**Accounts.** The folder belongs to the account and its kind: a local `pat`, a directory `pat` and `pat@example.com` are three people. Removing an account leaves its files on the disk, and **a new account of the same name and kind gets them**: if that is somebody else, first remove, on every node, the folder and its index (`/var/lib/filedir/files-private/<name of the folder>`).
+**Deleting one.** Right-click it under **Configure ▸ Private folders ▸ Delete**. Every node removes the files, their trash and the index; a node that is off does so when it is back. It cannot be undone. An account that still exists gets a new, empty folder, and a computer that syncs it sends its own copy there again. Originals left as `~moved` by an earlier move of the base folder are not touched.
+
+**Accounts.** The folder belongs to the account and its kind: a local `pat`, a directory `pat` and `pat@example.com` are three people. Removing an account leaves its files on the disk, and **a new account of the same name and kind gets them**: if that is somebody else, delete the folder first.
 
 **On the nodes.** The files are under one base folder, by default `<path of the root folder>.private/` (without a root folder, `/var/lib/filedir/private/`), and are copied between the nodes like the shared files. **Base folder** under **Configure ▸ Private folders** puts them elsewhere: the same path on every node, outside the synced folders. Each node moves what it has, and private folders cannot be reached while it does. A move to another disk copies the files and leaves the originals under names ending in `~moved`, which you remove when satisfied. If a node cannot move them they stay where they are, and the page says why. A folder that goes missing (a disk not mounted) is not recreated empty.
 

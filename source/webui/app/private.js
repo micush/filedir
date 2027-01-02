@@ -46,8 +46,19 @@ VIEWS.private = (() => {
     if (Object.keys(own).length) files.private_limits = own; else delete files.private_limits;
   });
 
+  function remove(f) {
+    if (!confirm("Delete the private folder of " + f.user + "?\n\nIts files and trash are removed from every node. This cannot be undone.")) return;
+    change((files) => {
+      const gone = Object.assign({}, files.private_deleted);
+      gone[f.key] = Math.max(Math.floor(Date.now() / 1000), (gone[f.key] || 0) + 1);
+      files.private_deleted = gone;
+      if (files.private_limits) delete files.private_limits[f.key];
+    });
+  }
+
   function draw() {
-    if (table.contains(document.activeElement) || document.activeElement === defIn || document.activeElement === dirIn) return;   // what is being typed stays
+    const at = document.activeElement;
+    if (at && at.matches("input") && (table.contains(at) || at === defIn || at === dirIn)) return;   // what is being typed stays
     onIn.checked = data.on;
     limits.classList.toggle("hidden", !data.on);
     defIn.value = data.default_gb;
@@ -58,7 +69,7 @@ VIEWS.private = (() => {
     if (!data.folders.length) { table.append(h("div", { class: "empty" }, "Nobody has signed in yet.")); return; }
     table.append(h("table", {},
       h("thead", {}, h("tr", {}, ["User", "Type", "Used", "Limit (GB)"].map((t) => h("th", {}, t)))),
-      h("tbody", {}, data.folders.map((f) => h("tr", {},
+      h("tbody", {}, data.folders.map((f) => h("tr", { tabindex: "0", oncontextmenu: rowMenu([["Delete", () => remove(f), "danger"]]) },
         h("td", {}, f.user), h("td", {}, KINDS[f.kind] || f.kind),
         h("td", { class: f.used >= f.limit_bytes ? "bad" : "" }, size(f.used)),
         h("td", {}, field(f.own_gb, "Limit for " + f.user + " in GB", String(data.default_gb), (n) => setOwn(f.key, n))))))));

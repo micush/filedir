@@ -23,6 +23,8 @@ type FilesConfig struct {
 	PrivateOff    bool           `json:"private_off,omitempty"` // private folders are switched off (they are on unless set)
 	PrivateDir    string         `json:"private_dir,omitempty"` // where they are kept; "": beside the root folder
 	PrivateLimits map[string]int `json:"private_limits,omitempty"`
+	// PrivateDeleted is when each deleted private folder was deleted: a node removes what it has from before then.
+	PrivateDeleted map[string]int64 `json:"private_deleted,omitempty"`
 }
 
 const fdMaxLimitMbit = 100000

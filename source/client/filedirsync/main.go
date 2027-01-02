@@ -183,7 +183,17 @@ func run(ctx context.Context, args []string) error {
 		if err := engine.Setup(abs); err != nil {
 			return err
 		}
-		cfg.Pairs = append(cfg.Pairs, engine.Pair{Folder: *folder, Sub: strings.Trim(*sub, "/"), Local: abs, Exclude: strings.Join(engine.Patterns(*exclude), ", ")})
+		pair := engine.Pair{Folder: *folder, Sub: strings.Trim(*sub, "/"), Local: abs, Exclude: strings.Join(engine.Patterns(*exclude), ", ")}
+		if *folder == engine.PrivateID { // it is this account's, and is never synced for another
+			list, _, err := cfg.Client().Folders(ctx)
+			if err != nil {
+				return err
+			}
+			if f, ok := engine.Private(list); ok {
+				pair.Owner = f.Owner
+			}
+		}
+		cfg.Pairs = append(cfg.Pairs, pair)
 		return cfg.Save()
 	case "exclude":
 		if err := engine.CheckPatterns(*exclude); err != nil {
@@ -222,6 +232,13 @@ func run(ctx context.Context, args []string) error {
 		client := cfg.Client()
 		host, _ := os.Hostname()
 		quiet := map[engine.Pair]*engine.Quiet{} // what each folder's last pass left, for watch
+		if list, _, err := client.Folders(ctx); err == nil {
+			if f, ok := engine.Private(list); ok && cfg.Adopt(f.Owner) {
+				if err := cfg.Save(); err != nil {
+					return err
+				}
+			}
+		}
 		for {
 			var failed error
 			var took time.Duration

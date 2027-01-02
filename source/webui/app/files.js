@@ -108,10 +108,14 @@ VIEWS.files = (() => {
   const trash = { on: false, folder: "", when: "", dir: "" };   // the trash node: the trash of one folder on this node, one level at a time (when: which deletion, dir: where in it)
   const ROOT = "/";   // the name of the root folder, when one is defined: the others are listed inside it
   const hasRoot = () => folders.some((f) => f.id === ROOT);
+  // the top of the tree: with a root folder the others hang under it, all but one's own private folder, which is no part of it
+  const inRoot = (fo) => fo !== ROOT && fo !== "private" && hasRoot();
+  // One's own comes first, above the shared folders.
+  const tops = () => (hasRoot() ? folders.filter((f) => f.id === ROOT || f.id === "private") : folders.slice()).sort((a, b) => (b.id === "private") - (a.id === "private"));
   const size = (n) => (n >= 1073741824 ? (n / 1073741824).toFixed(1) + " GB" : n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : n >= 1024 ? (n / 1024).toFixed(1) + " kB" : n + " B");
   const stamp = (u) => (u ? new Date(u * 1000).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "");
   const q = (extra, fo) => new URLSearchParams({ folder: fo || kept.folder, ...extra }).toString();
-  const icon = (e) => (e.mount === "private" ? "🔒" : e.kind === "dir" ? "📁" : e.kind === "link" ? "🔗" : "📄");
+  const icon = (e) => (e.kind === "dir" ? "📁" : e.kind === "link" ? "🔗" : "📄");
   // the list as a table, or as large icons (the same rows, laid out as tiles): remembered in this browser
   let iconView = false;
   try { iconView = localStorage.getItem("filedir.fm.view") === "icons"; } catch (_) { /* no storage: the list */ }
@@ -463,7 +467,7 @@ VIEWS.files = (() => {
     for (const k of [...opened]) { const i = k.indexOf("\n"); if (k.slice(0, i) === fo && k.slice(i + 1).startsWith(p ? p + "/" : "/")) opened.delete(k); }
     if (!p) for (const k of [...opened]) { const i = k.indexOf("\n"); if (k.slice(0, i) === fo && k.slice(i + 1) !== "") opened.delete(k); }
     opened.add(tkey(fo, ""));
-    if (fo !== ROOT && hasRoot()) opened.add(tkey(ROOT, ""));
+    if (inRoot(fo)) opened.add(tkey(ROOT, ""));
     const parts = p ? p.split("/") : [];
     for (let i = 1; i < parts.length; i++) opened.add(tkey(fo, parts.slice(0, i).join("/")));
     return load();
@@ -622,10 +626,10 @@ VIEWS.files = (() => {
     const fo = fof(e), p = e.mount ? "" : e.kind === "dir" ? e.path : parent(e.path), mine = ++treeSeq;
     const parts = p ? p.split("/") : [];
     opened.add(tkey(fo, ""));
-    if (fo !== ROOT && hasRoot()) opened.add(tkey(ROOT, ""));
+    if (inRoot(fo)) opened.add(tkey(ROOT, ""));
     for (let i = 1; i <= parts.length; i++) opened.add(tkey(fo, parts.slice(0, i).join("/")));
     for (const k of [...opened]) { if (!kids.has(k) && k.startsWith(fo + "\n")) await loadKids(fo, k.slice(fo.length + 1)); }
-    if (fo !== ROOT && hasRoot() && !kids.has(tkey(ROOT, ""))) await loadKids(ROOT, "");
+    if (inRoot(fo) && !kids.has(tkey(ROOT, ""))) await loadKids(ROOT, "");
     if (mine !== treeSeq) return;   // a later click took over
     kept.folder = fo; kept.path = p; treeDrawn = ""; drawTree();
     const c = tree.querySelector(".tn.cur"); if (c) c.scrollIntoView({ block: "nearest" });
@@ -731,7 +735,7 @@ VIEWS.files = (() => {
   function treeNode(fo, p, name, depth, out) {
     const k = tkey(fo, p), isOpen = opened.has(k), sub = kids.get(k), here = !trash.on && fo === kept.folder && p === kept.path;
     // inside it: the open folder is below this one (or, for the root, it is another synced folder listed in it)
-    const within = !here && ((fo === kept.folder && (p === "" ? kept.path !== "" : kept.path.startsWith(p + "/"))) || (fo === ROOT && p === "" && kept.folder !== ROOT && hasRoot()));
+    const within = !here && ((fo === kept.folder && (p === "" ? kept.path !== "" : kept.path.startsWith(p + "/"))) || (fo === ROOT && p === "" && inRoot(kept.folder)));
     const row = h("div", { class: "tn" + (here ? " cur" : ""), role: "treeitem", "aria-level": String(depth + 1), "aria-expanded": (sub && !sub.length) || leaf.has(k) ? null : String(isOpen), "aria-selected": here ? "true" : "false",
       tabindex: here ? "0" : "-1", "data-folder": fo, "data-path": p, oncontextmenu: treeMenu(fo, p),
       // a folder is dragged onto another folder of the tree (or of the list) to be moved there; Ctrl copies it
@@ -765,7 +769,7 @@ VIEWS.files = (() => {
     treeDrawn = sig;
     const had = tree.contains(document.activeElement);
     const rows = [];
-    for (const f of hasRoot() ? folders.filter((x) => x.id === ROOT) : folders) treeNode(f.id, "", f.id, 0, rows);   // with a root, the others hang under it
+    for (const f of tops()) treeNode(f.id, "", f.id, 0, rows);
     const own = SITE === "files" && folders.some((f) => f.id === "private");   // there the one trash to be had is one's own
     if ((SITE !== "files" || own) && !sro() && folders.length) {   // at the very end: the trash of the open folder
       const fo = own ? "private" : trash.on ? trash.folder : kept.folder;
@@ -811,7 +815,7 @@ VIEWS.files = (() => {
   async function toggleAll(on) {
     const mine = ++allSeq;
     if (!on) { opened.clear(); treeDrawn = ""; drawTree(); return; }
-    let level = (hasRoot() ? folders.filter((f) => f.id === ROOT) : folders).map((f) => [f.id, ""]), n = 0;
+    let level = tops().map((f) => [f.id, ""]), n = 0;
     while (level.length && n < OPEN_MAX) {
       const now = level.slice(0, OPEN_MAX - n), next = level.slice(now.length);
       for (let i = 0; i < now.length; i += 8) {

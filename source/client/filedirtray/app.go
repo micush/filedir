@@ -50,6 +50,8 @@ type app struct {
 	current engine.Progress // the file the pass is on; empty: none
 	trouble string          // what is wrong, shown in the menu
 	told    map[string]bool // said once already
+	private privacy
+	full    int // files that did not fit into the private folder
 
 	quiet map[engine.Pair]*engine.Quiet // what each folder's last whole pass left; used under passing
 
@@ -94,7 +96,9 @@ func (a *app) status() (state, line string) {
 
 func (a *app) refresh() {
 	state, line := a.status()
-	a.tray.set(state, line)
+	if a.tray != nil { // none in some tests
+		a.tray.set(state, line)
+	}
 	a.redraw()
 }
 
@@ -164,8 +168,9 @@ func (a *app) loop() {
 // a.quiet needs no lock; and no lock is held while the server is asked, so that nothing in the window waits for it.
 func (a *app) serverMoved() bool {
 	a.mu.Lock()
-	paused, pairs := a.paused, append([]engine.Pair(nil), a.pairs...)
+	paused := a.paused
 	a.mu.Unlock()
+	pairs := a.active()
 	if paused || a.cfg.SignIn() == "" {
 		return false
 	}
@@ -191,8 +196,15 @@ func (a *app) pass(asked bool) {
 		token = a.cfg.SignIn()
 	}
 	a.mu.Lock()
-	pairs := append([]engine.Pair(nil), a.pairs...)
+	paused := a.paused
+	a.mu.Unlock()
+	if token != "" && !paused {
+		a.lookPrivate(a.ctx)
+	}
+	pairs := a.active()
+	a.mu.Lock()
 	if a.paused || token == "" || len(pairs) == 0 {
+		a.full, a.trouble = 0, ""
 		a.mu.Unlock()
 		a.refresh()
 		return
@@ -215,6 +227,7 @@ func (a *app) pass(asked bool) {
 	whole := false
 	host, _ := os.Hostname()
 	trouble := ""
+	full := 0
 	for _, p := range pairs {
 		q := a.quiet[p]
 		if q == nil {
@@ -242,6 +255,7 @@ func (a *app) pass(asked bool) {
 			a.watch.add(p.Local) // for the folders that came
 		}
 		a.report(p, res)
+		full += engine.Full(res)
 		if ctx.Err() != nil {
 			break
 		}
@@ -251,6 +265,7 @@ func (a *app) pass(asked bool) {
 			a.forget("gone " + where)
 			a.forget("trouble " + where)
 			a.forget("signin")
+		case errors.Is(err, engine.ErrNotYours): // the account changed under us: the next pass leaves it out
 		case errors.Is(err, engine.ErrNoFolder):
 			trouble = filepath.Base(where) + ": the folder is not there"
 			a.once("gone "+where, "Folder not found", where+" is not there. Nothing was done.")
@@ -274,9 +289,19 @@ func (a *app) pass(asked bool) {
 	a.mu.Lock()
 	a.syncing, a.cancel = false, nil
 	if ctx.Err() == nil {
+		a.full = full
+		if full == 0 {
+			delete(a.told, "full")
+		}
+		if trouble == "" && full > 0 {
+			trouble = "private: " + strings.ToLower(fullLine(full))
+		}
 		a.trouble = shorten(trouble, 90)
 	}
 	a.mu.Unlock()
+	if full > 0 && ctx.Err() == nil {
+		a.once("full", "Private folder is full", fullLine(full))
+	}
 	a.refresh()
 }
 
@@ -306,7 +331,7 @@ func (a *app) report(p engine.Pair, r engine.Result) {
 	}
 	fresh := []string{}
 	a.mu.Lock()
-	for _, n := range r.Skipped {
+	for _, n := range engine.OtherSkipped(r) { // a full folder is said once, not file by file
 		if !a.told["skip "+p.Local+" "+n] {
 			a.told["skip "+p.Local+" "+n] = true
 			fresh = append(fresh, n)
@@ -349,8 +374,9 @@ const (
 func (a *app) menu() []item {
 	_, line := a.status()
 	in := a.signedIn()
+	pairs := a.active()
 	a.mu.Lock()
-	pairs, paused, syncing := a.pairs, a.paused, a.syncing
+	paused, syncing := a.paused, a.syncing
 	a.mu.Unlock()
 	items := []item{{id: idStatus, label: line}, {id: idSep1, sep: true}}
 	if v, busy := a.offered(); v > 0 {
@@ -457,6 +483,8 @@ func (a *app) signedInAs(client *engine.Client, server, user, secret string, opt
 		a.cfg.Server, a.cfg.User, a.cfg.TLS, a.cfg.Token = server, user, opt, client.Token()
 	})
 	a.mu.Lock()
+	a.private, a.full = privacy{}, 0 // another account may have signed in
+	delete(a.told, "private save")
 	a.pairs = append([]engine.Pair(nil), a.cfg.Pairs...)
 	a.user, a.server, a.tls = user, server, opt
 	a.trouble = ""
@@ -489,6 +517,9 @@ func (a *app) signOut() error {
 	if ferr := a.cfg.Forget(); ferr != nil {
 		err = ferr
 	}
+	a.mu.Lock()
+	a.private, a.full = privacy{}, 0
+	a.mu.Unlock()
 	a.note("Signed out")
 	if err != nil {
 		return fmt.Errorf("signed out on this computer, but the server could not be told: %w", err)
@@ -581,9 +612,31 @@ func (a *app) addFolder(id, sub, dir, exclude string) error {
 		return err
 	}
 	pair := engine.Pair{Folder: id, Sub: sub, Local: dir, Exclude: strings.Join(engine.Patterns(exclude), ", ")}
+	if id == engine.PrivateID {
+		ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
+		defer cancel()
+		list, _, err := a.cfg.Client().Folders(ctx)
+		if err != nil {
+			return err
+		}
+		if f, ok := engine.Private(list); ok {
+			pair.Owner = f.Owner
+			for _, p := range a.active() {
+				if p.Folder == id && p.Owner == f.Owner && p.Sub == sub {
+					return errors.New("Your private folder is already synced to " + p.Local + ".")
+				}
+			}
+			if err := a.cfg.Decline(f.Owner, false); err != nil {
+				return fmt.Errorf("the settings cannot be saved: %w", err)
+			}
+		}
+	}
 	resume := a.stopPass()
 	err := a.cfg.Update(func() { a.cfg.Pairs = append(a.cfg.Pairs, pair) })
 	a.mu.Lock()
+	if id == engine.PrivateID {
+		a.private.blocked = ""
+	}
 	a.pairs = append([]engine.Pair(nil), a.cfg.Pairs...)
 	a.mu.Unlock()
 	resume()
@@ -628,6 +681,14 @@ func (a *app) removeFolder(p engine.Pair) error {
 	defer a.refresh()
 	defer resume()
 	engine.ForgetState(a.cfg.StateFile(p))
+	a.mu.Lock()
+	own := p.Folder == engine.PrivateID && p.Owner != "" && p.Owner == a.private.owner
+	a.mu.Unlock()
+	if own { // removed stays removed
+		if err := a.cfg.Decline(p.Owner, true); err != nil {
+			return fmt.Errorf("the settings cannot be saved: %w", err)
+		}
+	}
 	err := a.cfg.Update(func() {
 		a.cfg.Pairs = slices.DeleteFunc(slices.Clone(a.cfg.Pairs), func(q engine.Pair) bool { return q == p })
 	})

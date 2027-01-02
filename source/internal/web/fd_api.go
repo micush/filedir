@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"filedir/internal/core"
@@ -71,24 +70,15 @@ func (w *WebServer) handleFilesList(rw http.ResponseWriter, r *http.Request, s *
 	if limit <= 0 || limit > 5000 {
 		limit = 1000
 	}
-	key, dirs := sessionPrivate(s), q.Get("dirs") == "1"
-	var own *files.FdFolder
+	dirs := q.Get("dirs") == "1"
 	folder := q.Get("folder")
-	if folder == core.PrivateName || folder == core.FdRootID && strings.Trim(q.Get("path"), "/") == "" {
-		own = ownFolder(key)
-	}
 	var list []files.FileView
 	var total int
 	var ok bool
-	if folder == core.PrivateName {
-		list, total, ok = files.FdSvc.ListFolder(own, folder, q.Get("path"), limit, dirs)
+	if folder == core.PrivateName { // a folder of its own, beside the shared ones and in no listing of theirs
+		list, total, ok = files.FdSvc.ListFolder(ownFolder(sessionPrivate(s)), folder, q.Get("path"), limit, dirs)
 	} else {
 		list, total, ok = files.FdSvc.List(folder, q.Get("path"), limit, dirs)
-		if ok && own != nil { // shown at the top, like a folder that is kept elsewhere
-			_, sub, _ := files.FdSvc.ListFolder(own, core.PrivateName, "", 1, true)
-			list = append([]files.FileView{{Name: core.PrivateName, Path: core.PrivateName, Kind: "dir", Mount: core.PrivateName, Subdirs: sub > 0}}, list...)
-			total++
-		}
 	}
 	if s.Site == core.SiteFiles { // which node changed a file is the cluster's business
 		for i := range list {
