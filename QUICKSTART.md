@@ -36,7 +36,7 @@ filedir --canvas
 
 ## 3. Add a folder
 
-Configure ▸ **Folders** ▸ right-click ▸ Add row: an id (`docs`, say) and a path on this node (`/srv/docs`). The directory is created with its `.filedir` marker. Files you put there are picked up within a second or two, and the **Files** page (the first entry of the menu) shows them. There are no buttons: right-click anywhere in it to upload, rename, edit, delete or download as a zip, select several with Ctrl+click or Shift+click, and drop files or folders from your computer onto it.
+Configure ▸ **Public Folders** ▸ right-click ▸ Add row: an id (`docs`, say) and a path on this node (`/srv/docs`). The directory is created with its `.filedir` marker. Files you put there are picked up within a second or two, and the **Files** page (the first entry of the menu) shows them. There are no buttons: right-click anywhere in it to upload, rename, edit, delete or download as a zip, select several with Ctrl+click or Shift+click, and drop files or folders from your computer onto it.
 
 To give other people the Files page alone (no cluster settings), put their accounts in a group on every node (or in your directory), put that group's name in **Files-only groups** under Configure ▸ Web GUI, and open `https://<gateway address>/`. The Full-access and Read-only groups may use that page too.
 

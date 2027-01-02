@@ -709,7 +709,7 @@ VIEWS.files = (() => {
     drawn = sig;
     const had = box.contains(document.activeElement);
     clear(box);
-    if (!folders.length) box.append(h("div", { class: "empty" }, SITE === "files" ? "No folders are shared yet." : "No folders are set up. Add one under Configure ▸ Folders."));
+    if (!folders.length) box.append(h("div", { class: "empty" }, SITE === "files" ? "No folders are shared yet." : "No folders are set up. Add one under Configure ▸ Public Folders."));
     else if (!entries.length && trash.on) box.append(h("div", { class: "empty" }, "The trash is empty on " + whose() + "."));
     else if (!entries.length && term.trim()) box.append(h("div", { class: "empty" }, "Nothing matches “" + term.trim() + "”."));
     else if (!entries.length) box.append(h("div", { class: "empty" }, "Nothing here yet." + (ro() ? "" : " Drop files or folders here, or right-click for the menu.")));

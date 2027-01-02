@@ -95,6 +95,8 @@ func (w *WebServer) handlePrivateList(rw http.ResponseWriter, r *http.Request, s
 		Used  int64  `json:"used"`
 		Limit int64  `json:"limit_bytes"`
 		OwnGB int    `json:"own_gb,omitempty"`
+
+		OwnIgnore []string `json:"own_ignore,omitempty"`
 	}
 	rows := []row{}
 	var keys []string
@@ -107,12 +109,12 @@ func (w *WebServer) handlePrivateList(rw http.ResponseWriter, r *http.Request, s
 		if f == nil {
 			continue
 		}
-		rows = append(rows, row{key, user, kind, f.F.Used(), f.F.Quota(), cfg.PrivateLimits[key]})
+		rows = append(rows, row{key, user, kind, f.F.Used(), f.F.Quota(), cfg.PrivateLimits[key], cfg.PrivateIgnore[key]})
 	}
 	sort.Slice(rows, func(i, j int) bool {
 		return rows[i].User < rows[j].User || rows[i].User == rows[j].User && rows[i].Kind < rows[j].Kind
 	})
 	def := cfg.PrivateLimitGB("")
 	_, defDir, note := files.FdSvc.PrivateDirs()
-	core.WriteJSON(rw, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"on": !cfg.PrivateOff, "dir": cfg.PrivateDir, "default_dir": defDir, "note": note, "default_gb": def, "folders": rows}})
+	core.WriteJSON(rw, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"on": !cfg.PrivateOff, "dir": cfg.PrivateDir, "default_dir": defDir, "note": note, "default_gb": def, "default_ignore": cfg.PrivateIgnore[""], "folders": rows}})
 }

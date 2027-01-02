@@ -100,7 +100,7 @@ It is a single Go program that uses nothing outside the standard library. It sha
 
 ## What you get
 
-**Folders.** Configure ▸ Folders is the list of folders to keep in step. Each has an id, a path on the node, optional ignore patterns, a size limit and a trash retention. The same id on two nodes means the same folder, and the path can differ from node to node.
+**Folders.** Configure ▸ Public Folders is the list of folders to keep in step. Each has an id, a path on the node, optional ignore patterns, a size limit and a trash retention. The same id on two nodes means the same folder, and the path can differ from node to node.
 
 **Renaming a folder or changing its path.** A new id on the same path keeps the folder's index, so its files are there at once. A new path makes each node move the folder there by itself, trash included; the new path must be missing or empty, otherwise nothing moves and the folder stays closed with the reason until you empty it or change the path back. A move to another disk copies the files and leaves the originals under the old name ending in `~moved`. Do not change the id and the path in one go (that is a new folder, and nothing moves). Upgrade every node before doing either. Sync clients and public links go by the id, so they do not follow a rename.
 
@@ -190,7 +190,7 @@ The sign-in is kept in the system's credential store (on Linux the desktop keyri
 
 **Leaving files out on one computer.** Each synced folder has a **Leave out** field, when you add it and under **Edit**: patterns with commas between them, such as `*.iso, work/cache/`. A pattern is held against a name and against the path from the top of that synced folder, capitals make no difference, and one ending in `/` covers folders only. What is left out is neither sent nor fetched, and **nothing is deleted** on either side: what is already on the computer or the server stays, and you can delete your copy without touching the server's. Take a pattern away and the files are compared again: missing ones are fetched (or sent, if the server no longer has them), and ones that differ become conflict copies. Deleting or renaming, on the computer, a folder that still holds left-out files on the server keeps those files there, and the folder comes back without them. For the command, use `add --exclude` or `exclude --local DIR --exclude "..."`.
 
-**Leaving files out everywhere.** Set **Ignore** patterns on the folder (Configure ▸ Folders), such as `*.iso` or `node_modules/`. They apply to every client and to the copying between nodes, and files already there are left where they are. **Max MB** leaves out large files. Files that systems and office programs leave behind (`.DS_Store`, `Thumbs.db`, `desktop.ini`, lock files) are always left out.
+**Leaving files out everywhere.** Set **Ignore** patterns on the folder (Configure ▸ Public Folders), such as `*.iso` or `node_modules/`. They apply to every client and to the copying between nodes, and files already there are left where they are. **Max MB** leaves out large files. Files that systems and office programs leave behind (`.DS_Store`, `Thumbs.db`, `desktop.ini`, lock files) are always left out.
 
 ### Very large folders
 
@@ -387,7 +387,7 @@ With `settings.lldp` on, every node runs lldpd. The switches then see the nodes,
 
 ## File distribution
 
-A folder is a row in Configure ▸ Folders (`settings.files.folders`):
+A folder is a row in Configure ▸ Public Folders (`settings.files.folders`):
 
 | Field | Meaning |
 |---|---|
@@ -422,6 +422,8 @@ Everyone who can change files has a folder called `private`, made at their first
 **On or off.** Private folders are on unless the **On** box under **Configure ▸ Private folders** is unticked. Off, they are gone from the files site, WebDAV and the sync clients, for everybody, and their files stay on the disk; on again, they are back. The name stays reserved.
 
 **Size limit.** 10 GB each unless changed. Under **Configure ▸ Private folders**, **Default limit** is the limit of everyone without one of their own, and changing it changes theirs. A number in a person's **Limit (GB)** stays when the default changes; empty the field to put them back on the default. Past its limit a folder takes no new files; nothing is deleted. The trash (30 days) is not counted.
+
+**Leaving files out.** Private folders filter by name as public folders do. Under **Configure ▸ Private folders**, **Default ignore** (names or patterns, such as `*.iso, cache/`) applies to everyone, and **Ignore** on a person's row is used instead of it for them; empty it to put them back. Files left out are not listed or copied to other nodes and computers, and the Files page does not take them (over WebDAV they can still be written by name, as in public folders, and stay on that node). Files already there are not deleted. Until set here, private folders leave nothing out (earlier versions gave them the root folder's ignore patterns).
 
 **Deleting one.** Right-click it under **Configure ▸ Private folders ▸ Delete**. Every node removes the files, their trash and the index; a node that is off does so when it is back. It cannot be undone. An account that still exists gets a new, empty folder, and a computer that syncs it sends its own copy there again. Originals left as `~moved` by an earlier move of the base folder are not touched.
 

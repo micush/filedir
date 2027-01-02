@@ -133,7 +133,7 @@ const PROM_FIELDS = [
 const LLDP_FIELDS = [
   { shared: true, k: "lldp", l: "Run LLDP on every node", t: "bool" },
 ];
-// Configure ▸ Folders (settings.files.folders): the synced folders; the same on every node
+// Configure ▸ Public Folders (settings.files.folders): the synced folders; the same on every node
 const FILE_FIELDS = [
   { shared: true, k: "folders", l: "Folders", t: "rows", rows: "folders", wide: true, hint: "Name and path; the same path on every node" },
   { shared: true, k: "max_disk_pct", l: "Stop at disk usage", unit: "%", t: "int", min: 10, max: 100, def: 80, hint: "Files stop at this disk fullness. 100: none." },
@@ -433,7 +433,7 @@ const ROW_TABLES = {
   morevip6: oneCol("morevip6", "IPv6 address", "2001:db8::11", "No more IPv6 addresses."),
   // a community string may contain commas: one string to a row, never split
   community: { ...oneCol("community", "Community string", "", "No community strings: SNMP is off."), format: (c) => [c[0]] },
-  // Configure ▸ Folders: one synced folder to a row (settings.files.folders)
+  // Configure ▸ Public Folders: one synced folder to a row (settings.files.folders)
   folders: {
     key: "folders", empty: "No folders: nothing is synced.", wide: true,
     cols: [{ name: "Name", ph: "docs" }, { name: "Path", ph: "/srv/docs" }, { name: "Ignore", ph: "*.tmp, cache/" }, { name: "Max MB", ph: "no limit" }, { name: "Sync", opts: ["on", "paused"] }],
@@ -1183,7 +1183,7 @@ const makeConfigView = (only) => {
       if (v.max_disk_pct && v.max_disk_pct !== 80) extra.max_disk_pct = v.max_disk_pct;
       for (const k of ["limit_upload_mbit", "limit_download_mbit", "limit_repl_mbit"]) if (v[k]) extra[k] = v[k];
       const was = set.files || {};   // the private folder limits are set on their own page: kept as they are
-      for (const k of ["private_gb", "private_off", "private_dir", "private_limits", "private_deleted"]) if (was[k]) extra[k] = was[k];
+      for (const k of ["private_gb", "private_off", "private_dir", "private_limits", "private_deleted", "private_ignore"]) if (was[k]) extra[k] = was[k];
       return f.length || Object.keys(extra).length ? { files: Object.assign(f.length ? { folders: f } : {}, extra) } : {};
     };
     const priv = privacyForm(set.privacy);
@@ -1414,7 +1414,7 @@ const makeConfigView = (only) => {
     const panels = [
       ["general", "Settings", settingsTabs()],
       ["groups", "Gateway groups", h("div", {}, groupsEl)],
-      ["files", "Folders", h("div", {}, section("Synced folders", folders.el,
+      ["files", "Public Folders", h("div", {}, section("Public Folders", folders.el,
         h("p", { class: "hint" }, "Each folder is kept the same on every node. A node that is added later fills itself from the others. Files that are deleted stay in each node's trash for 30 days. Ignore: names or patterns left out, such as *.tmp or cache/. System files such as .DS_Store are always left out.")))],
       ["web", "Web GUI", h("div", {}, section("Web GUI", web.el), certBox)],
       ["sso", "SSO", section("Single sign-on",

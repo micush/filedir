@@ -260,7 +260,7 @@ VIEWS.files_status = (() => {
       }
     }
     const pies = diskPies(nodes); diskCard.hidden = !pies.length; disk.replaceChildren(...pies);
-    if (!nodes.some((n) => n.folders.length)) { box.append(h("div", { class: "empty" }, "No folders are set up. Add one under Configure ▸ Folders.")); }
+    if (!nodes.some((n) => n.folders.length)) { box.append(h("div", { class: "empty" }, "No folders are set up. Add one under Configure ▸ Public Folders.")); }
     else {
       // one table for every node, so the columns line up from node to node
       const rows = [];

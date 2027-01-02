@@ -25,6 +25,9 @@ type FilesConfig struct {
 	PrivateLimits map[string]int `json:"private_limits,omitempty"`
 	// PrivateDeleted is when each deleted private folder was deleted: a node removes what it has from before then.
 	PrivateDeleted map[string]int64 `json:"private_deleted,omitempty"`
+	// PrivateIgnore is what private folders leave out, as a public folder's Ignore: under "" for all of them, under a
+	// folder's name for one that has its own.
+	PrivateIgnore map[string][]string `json:"private_ignore,omitempty"`
 }
 
 const fdMaxLimitMbit = 100000
@@ -53,6 +56,14 @@ type FolderCfg struct {
 	Paused      bool     `json:"paused,omitempty"`
 }
 
+// PrivateIgnoreFor is what one private folder leaves out: its own patterns if it has any, and the default otherwise.
+func (f FilesConfig) PrivateIgnoreFor(key string) []string {
+	if own := f.PrivateIgnore[key]; len(own) > 0 {
+		return own
+	}
+	return f.PrivateIgnore[""]
+}
+
 // fdRootID is the name of the root folder: the one that the Files page shows first, with every other synced folder listed inside it
 // (wherever each is kept on the disk).  At most one, as every name is unique.
 const FdRootID = "/"
@@ -70,6 +81,18 @@ func (f *FilesConfig) clone() *FilesConfig {
 		}
 		c.PrivateLimits[k] = v
 	}
+	for k, v := range f.PrivateDeleted {
+		if c.PrivateDeleted == nil {
+			c.PrivateDeleted = map[string]int64{}
+		}
+		c.PrivateDeleted[k] = v
+	}
+	for k, v := range f.PrivateIgnore {
+		if c.PrivateIgnore == nil {
+			c.PrivateIgnore = map[string][]string{}
+		}
+		c.PrivateIgnore[k] = append([]string(nil), v...)
+	}
 	for _, fc := range f.Folders {
 		fc.Ignore = append([]string(nil), fc.Ignore...)
 		if len(fc.Ignore) == 0 {
@@ -77,7 +100,7 @@ func (f *FilesConfig) clone() *FilesConfig {
 		}
 		c.Folders = append(c.Folders, fc)
 	}
-	if len(c.Folders) == 0 && c.MaxDiskPct == 0 && c.LimitUploadMbit == 0 && c.LimitDownloadMbit == 0 && c.LimitReplMbit == 0 && c.PrivateGB == 0 && !c.PrivateOff && c.PrivateDir == "" && c.PrivateLimits == nil {
+	if len(c.Folders) == 0 && c.MaxDiskPct == 0 && c.LimitUploadMbit == 0 && c.LimitDownloadMbit == 0 && c.LimitReplMbit == 0 && c.PrivateGB == 0 && !c.PrivateOff && c.PrivateDir == "" && c.PrivateLimits == nil && c.PrivateDeleted == nil && c.PrivateIgnore == nil {
 		return nil
 	}
 	return c
@@ -90,6 +113,11 @@ func (f *FilesConfig) Validate() error {
 	}
 	if f.MaxDiskPct < 0 || (f.MaxDiskPct > 0 && f.MaxDiskPct < 10) || f.MaxDiskPct > 100 {
 		return fmt.Errorf("files: the disk limit must be from 10 to 100 percent (100: no limit)")
+	}
+	for name, v := range f.PrivateIgnore {
+		if len(v) > 200 {
+			return fmt.Errorf("files: private folders %s: at most 200 ignore patterns", name)
+		}
 	}
 	for _, v := range []int{f.LimitUploadMbit, f.LimitDownloadMbit, f.LimitReplMbit} {
 		if v < 0 || v > fdMaxLimitMbit {

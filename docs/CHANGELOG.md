@@ -1,5 +1,25 @@
 # Changelog
 
+## [v181] - 2027-01-01 — Ignore patterns for private folders; "Folders" is now "Public Folders"
+
+### Added
+- Private folders can leave files out: **Default ignore** for all of them, and **Ignore** on a person's row.
+
+### Changed
+- **Configure ▸ Folders** and its card are renamed **Public Folders**.
+- Private folders no longer take the root folder's ignore patterns. Set **Default ignore** if you relied on that.
+
+### Fixed
+- Deleting a private folder (v179, v180) did not reach the other node: the record of the deletion was dropped when settings were copied between nodes. If you deleted one, check it is gone on every node.
+
+### Verified
+- gofmt, vet, build, race tests, CGO-off tests, the soak test, cross-builds and legacy client builds. One new test first failed on its own timing, was corrected, and the root package's race tests passed in full again.
+- Private Folders page driven in a browser: default and per-person patterns saved, and one removed.
+
+### Not verified
+- The real cluster: that a deletion and the patterns reach the second node is checked only by the settings-copy test.
+- Windows and macOS clients: built and vetted, not run.
+
 ## [v180] - 2027-01-01 — every part of a synced folder can be changed
 
 ### Added

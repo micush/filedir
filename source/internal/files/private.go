@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -112,17 +113,12 @@ func (s *FdService) PrivateFolder(key string) (*FdFolder, error) {
 	if s.privateStale(key, path) {
 		return nil, fmt.Errorf("the folder is being deleted")
 	}
-	if f := s.private[key]; f != nil && f.Cfg.Path == path {
+	ignore := s.config().PrivateIgnoreFor(key)
+	if f := s.private[key]; f != nil && f.Cfg.Path == path && slices.Equal(f.Cfg.Ignore, ignore) {
 		return f, nil
 	} else if f != nil {
 		f.close()
 		delete(s.private, key)
-	}
-	var ignore []string
-	for _, fc := range s.config().Folders {
-		if fc.ID == core.FdRootID {
-			ignore = fc.Ignore
-		}
 	}
 	if err := os.MkdirAll(base, 0o700); err != nil {
 		return nil, err
@@ -192,6 +188,24 @@ func (s *FdService) PrivateKeys() []string {
 		}
 	}
 	return out
+}
+
+// applyPrivateIgnore opens again the private folders whose ignore patterns were changed.
+func (s *FdService) applyPrivateIgnore() {
+	cfg := s.config()
+	var changed []string
+	s.Mu.Lock()
+	for key, f := range s.private {
+		if !slices.Equal(f.Cfg.Ignore, cfg.PrivateIgnoreFor(key)) {
+			changed = append(changed, key)
+		}
+	}
+	s.Mu.Unlock()
+	for _, key := range changed {
+		if _, err := s.PrivateFolder(key); err != nil {
+			core.Warnf("files: private folder %s: %v", key, err)
+		}
+	}
 }
 
 // privateGenNote, in a private folder's index, is the deletion it was made after.
@@ -271,6 +285,7 @@ func (s *FdService) purgePrivate() {
 func (s *FdService) reconcilePrivate() {
 	s.purgePrivate()
 	s.movePrivateIfAsked()
+	s.applyPrivateIgnore()
 	s.openPrivate()
 }
 
