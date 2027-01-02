@@ -33,7 +33,6 @@ const (
 type view struct {
 	browser  bool               // the sign-in under way is through the browser
 	cancel   context.CancelFunc // gives that up
-	exclude  map[string]string  // what is typed and not yet saved, by directory
 	rates    [2]string          // the speed limits as typed: up, down
 	ratesSet bool
 	a        *app
@@ -58,8 +57,10 @@ const excludeHint = "*.iso, node_modules/"
 
 type addForm struct {
 	folders []string
-	folder  int    // -1: not picked
-	want    string // the folder to pick when the list comes
+	folder  int          // -1: not picked
+	want    string       // the folder to pick when the list comes
+	wantSub string       // and what of it
+	edit    *engine.Pair // the folder being changed; nil: one is being added
 	subs    []string
 	finding bool // the folders inside are being listed
 	sub     int  // 0: all of it
@@ -283,43 +284,31 @@ func (v *view) foldersTab(u *window.UI, y, w int) int {
 		p := p // Go 1.20 has one p for the whole loop
 		key := "remove " + p.Local
 		asking := v.confirm == key
-		typed, editing := v.exclude[p.Local]
-		if !editing {
-			typed = p.Exclude
+		more := 0 // the line that says what is left out
+		if p.Exclude != "" {
+			more = 22
 		}
-		h := 136
+		h := 96 + more
 		if asking {
-			h = 166
+			h += 40
 		}
-		u.Card(window.Rect{X: 20, Y: y, W: w, H: h})
+		card := window.Rect{X: 20, Y: y, W: w, H: h}
+		u.Card(card)
 		u.Sign("folder", 36, y+24, 44, u.T.Accent)
-		ow, rw := u.ButtonWidth("Open"), u.ButtonWidth("Remove")
-		// what this computer leaves out; it counts once it is saved
-		lx := 94 + u.Width("Leave out", 13, false) + 10
-		sw := u.ButtonWidth("Save")
-		changed, entered := u.Field("exclude "+p.Local, window.Rect{X: lx, Y: y + 88, W: 20 + w - lx - sw - 24, H: 34}, &typed, excludeHint, false)
-		u.Text(94, y+96, "Leave out", 13, false, u.T.Dim)
-		if changed {
-			if v.exclude == nil {
-				v.exclude = map[string]string{}
-			}
-			v.exclude[p.Local] = typed
+		// another account's private folder can only be removed
+		others := p.Folder == engine.PrivateID && p.Owner != "" && private.known && private.owner != p.Owner
+		switch u.Menu("folder "+p.Local, card, []window.MenuItem{{Label: "Open"}, {Label: "Edit", Disabled: others || v.busy != ""}, {Label: "Delete", Danger: true, Disabled: v.busy != ""}}) {
+		case 0:
+			open(p.Local)
+		case 1:
+			v.startEdit(p)
+		case 2:
+			v.confirm = key
 		}
-		differs := typed != p.Exclude
-		if u.Button("save "+p.Local, window.Rect{X: 20 + w - sw - 16, Y: y + 88, W: sw, H: 34}, "Save", window.Normal, differs && v.busy == "") || entered && differs && v.busy == "" {
-			delete(v.exclude, p.Local)
-			v.problem = ""
-			if err := engine.CheckPatterns(typed); err != nil {
-				v.exclude[p.Local] = typed
-				v.problem = err.Error()
-			} else {
-				v.run("Saving…", func() func() {
-					err := a.setExclude(p, typed)
-					return func() { v.fail(err) }
-				})
-			}
+		if p.Exclude != "" {
+			u.Text(94, y+83, u.Fit("Leave out: "+p.Exclude, w-90, 13, false, false), 13, false, u.T.Dim)
 		}
-		room := w - 80 - ow - rw - 36
+		room := w - 90
 		u.Text(94, y+14, u.Fit(filepath.Base(p.Local), room, 16, true, false), 16, true, u.T.Text)
 		u.Text(94, y+40, u.Fit(p.Local, room, 13, false, true), 13, false, u.T.Dim)
 		from, colour := "Server: "+p.Folder, u.T.Dim
@@ -339,23 +328,18 @@ func (v *view) foldersTab(u *window.UI, y, w int) int {
 			}
 		}
 		u.Text(94, y+61, u.Fit(from, room, 13, false, false), 13, false, colour)
-		if u.Button("open "+p.Local, window.Rect{X: 20 + w - rw - ow - 24, Y: y + 28, W: ow, H: 34}, "Open", window.Normal, true) {
-			open(p.Local)
-		}
-		if u.Button(key, window.Rect{X: 20 + w - rw - 16, Y: y + 28, W: rw, H: 34}, "Remove", window.Danger, v.busy == "") {
-			v.confirm = key
-		}
 		if asking {
-			u.Text(94, y+134, "Stop syncing? No files are deleted.", 13, false, u.T.Text)
+			ay := y + 86 + more
+			u.Text(94, ay+8, "Stop syncing? No files are deleted.", 13, false, u.T.Text)
 			sw, kw := u.ButtonWidth("Stop syncing"), u.ButtonWidth("Keep")
-			if u.Button("yes "+key, window.Rect{X: 20 + w - kw - sw - 24, Y: y + 126, W: sw, H: 32}, "Stop syncing", window.Primary, v.busy == "") {
+			if u.Button("yes "+key, window.Rect{X: 20 + w - kw - sw - 24, Y: ay, W: sw, H: 32}, "Stop syncing", window.Primary, v.busy == "") {
 				v.confirm = ""
 				v.run("Removing…", func() func() {
 					err := a.removeFolder(p)
 					return func() { v.fail(err) }
 				})
 			}
-			if u.Button("no "+key, window.Rect{X: 20 + w - kw - 16, Y: y + 126, W: kw, H: 32}, "Keep", window.Normal, true) {
+			if u.Button("no "+key, window.Rect{X: 20 + w - kw - 16, Y: ay, W: kw, H: 32}, "Keep", window.Normal, true) {
 				v.confirm = ""
 			}
 		}
@@ -399,6 +383,14 @@ func (v *view) startAdd() {
 	}()
 }
 
+// startEdit opens the form on a folder as it is.  It is called with view.mu held.
+func (v *view) startEdit(p engine.Pair) {
+	v.startAdd()
+	f := v.add
+	f.edit, f.want, f.wantSub = &p, p.Folder, p.Sub
+	f.path, f.exclude, f.typed = p.Local, p.Exclude, true
+}
+
 // pickFolder is called with view.mu held.
 func (v *view) pickFolder(f *addForm, i int) {
 	f.folder, f.sub, f.subs, f.problem, f.finding = i, 0, nil, "", true
@@ -411,6 +403,12 @@ func (v *view) pickFolder(f *addForm, i int) {
 		v.mu.Lock()
 		if f.folder == i {
 			f.subs, f.finding = subs, false
+			if f.edit != nil && id == f.edit.Folder && f.wantSub != "" {
+				if slices.Index(f.subs, f.wantSub) < 0 {
+					f.subs = append(f.subs, f.wantSub) // gone from the server, and still what is set
+				}
+				f.sub, f.wantSub = slices.Index(f.subs, f.wantSub)+1, ""
+			}
 			if err != nil {
 				f.problem = "Cannot list the folders: " + err.Error()
 			}
@@ -564,7 +562,11 @@ func (v *view) addCard(u *window.UI, y, w int) int {
 	// the card is drawn first, behind: its height is that of the frame before, which the next frame makes right
 	u.Card(window.Rect{X: 20, Y: top, W: w, H: v.cardHeight(u, f, iw)})
 	y += 16
-	u.Text(x, y, "Add a folder", 17, true, u.T.Text)
+	title := "Add a folder"
+	if f.edit != nil {
+		title = "Change folder"
+	}
+	u.Text(x, y, title, 17, true, u.T.Text)
 	y += 36
 	u.Text(x, y, "Folder on the server", 14, true, u.T.Text)
 	y += 24
@@ -607,10 +609,18 @@ func (v *view) addCard(u *window.UI, y, w int) int {
 			u.ScrollTop("browse")
 		}
 		y += 44
-		if why = a.unfit(dir); why != "" {
+		var note string
+		if why = a.unfitBut(dir, f.edit); why != "" {
 			y += u.Paragraph(x, y, iw, why, 13, u.T.Bad) + 6
-		} else if full = hasFiles(dir); full {
-			y += u.Paragraph(x, y, iw, "This folder already has files. They will be sent to the server, and the server's files will come here.", 13, u.T.Warn) + 6
+		} else {
+			note, full = f.says(dir)
+			if note != "" {
+				colour := u.T.Dim
+				if full {
+					colour = u.T.Warn
+				}
+				y += u.Paragraph(x, y, iw, note, 13, colour) + 6
+			}
 		}
 		u.Text(x, y, "Leave out", 14, true, u.T.Text)
 		y += 24
@@ -622,20 +632,37 @@ func (v *view) addCard(u *window.UI, y, w int) int {
 	if full {
 		label = "Sync, and send these files"
 	}
+	if f.edit != nil {
+		label = "Save"
+		if full {
+			label = "Save, and send these files"
+		}
+	}
 	lw := u.ButtonWidth(label)
 	if u.Button("start", window.Rect{X: x, Y: y, W: lw, H: 34}, label, window.Primary, ready && why == "" && v.busy == "") {
 		id, sub := f.folders[f.folder], ""
 		if f.sub > 0 {
 			sub = f.subs[f.sub-1]
 		}
-		exclude := f.exclude
-		v.run("Adding…", func() func() {
-			err := a.addFolder(id, sub, dir, exclude)
+		exclude, edit, what := f.exclude, f.edit, "Adding…"
+		if edit != nil {
+			what = "Saving…"
+		}
+		v.run(what, func() func() {
+			var err error
+			if edit != nil {
+				err = a.changeFolder(*edit, id, sub, dir, exclude)
+			} else {
+				err = a.addFolder(id, sub, dir, exclude)
+			}
 			return func() {
 				if err != nil {
 					f.problem = err.Error()
 				} else if v.add == f {
-					v.add, v.tab = nil, tabStatus
+					v.add = nil
+					if edit == nil {
+						v.tab = tabStatus
+					}
 				}
 			}
 		})
@@ -644,6 +671,21 @@ func (v *view) addCard(u *window.UI, y, w int) int {
 		v.add = nil
 	}
 	return y + 50
+}
+
+// says is the line under the directory, and whether it is a warning that files there will be sent.
+func (f *addForm) says(dir string) (string, bool) {
+	if f.edit == nil {
+		if hasFiles(dir) {
+			return "This folder already has files. They will be sent to the server, and the server's files will come here.", true
+		}
+		return "", false
+	}
+	sub := ""
+	if f.sub > 0 && f.sub <= len(f.subs) {
+		sub = f.subs[f.sub-1]
+	}
+	return editNote(*f.edit, f.folders[f.folder], sub, dir)
 }
 
 // cardHeight is the height the add form takes.
@@ -662,13 +704,15 @@ func (v *view) cardHeight(u *window.UI, f *addForm, iw int) int {
 	if f.folder >= 0 {
 		h += 24 + 44 + 24 + 44 // the directory, and what is left out
 		dir := filepath.Clean(expand(f.path))
-		if why := v.a.unfit(dir); why != "" {
+		text := v.a.unfitBut(dir, f.edit)
+		if text == "" {
+			text, _ = f.says(dir)
+		}
+		if text != "" {
 			h += 26
-			if u.Width(why, 13, false) > iw {
+			if u.Width(text, 13, false) > iw {
 				h += 20
 			}
-		} else if hasFiles(dir) {
-			h += 45
 		}
 	}
 	if f.problem != "" {

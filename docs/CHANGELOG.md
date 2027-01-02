@@ -1,5 +1,29 @@
 # Changelog
 
+## [v180] - 2027-01-01 — every part of a synced folder can be changed
+
+### Added
+- FileDirector Sync: right-click a folder for **Open**, **Edit** and **Delete**; there are no buttons on it.
+  Delete stops syncing it, as Remove did; no files are deleted.
+- **Edit** changes the folder on the server, what of it, the folder on this
+  computer and what is left out.
+- A new folder on this computer, missing or empty, gets the files moved to it; nothing is transferred again.
+  On another disk they are copied and the old folder stays.
+
+### Changed
+- **Leave out** is set in that form, not on the folder's card. The card shows it when set.
+- Another account's private folder can only be removed.
+
+### Verified
+- The move and the other changes against the app's rules; the copy to another disk (rename made to fail).
+- Against a test server: after a move nothing is sent, fetched or deleted.
+- On Linux (virtual display): the cards, the right-click menu, the form, and a move saved from it.
+- gofmt, vet, race tests (without filesync/blake3 on arm64), TestSoakConverges, CGO-free tests, the cross-builds,
+  the legacy builds.
+
+### Not verified
+- Windows and macOS, the right-click menu there included (built and vetted only), a real second disk, moving while a file in the folder is open.
+
 ## [v179] - 2027-01-01 — FileDirector Sync syncs your private folder by itself
 
 ### Added

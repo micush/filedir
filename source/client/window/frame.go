@@ -26,12 +26,12 @@ func (u *UI) frame(draw func(*UI), w, h int) {
 	u.W, u.H = int(float64(w)/u.Scale), int(float64(h)/u.Scale)
 	u.c.fill(u.c.img.Rect, u.T.Back)
 	u.last, u.order = u.order, u.order[:0]
-	draw(u)
+	u.withMenu(draw)
 }
 
 // paint gives the input to a frame and draws again while that changes things.
 func (u *UI) paint(draw func(*UI), w, h int) {
-	if k := u.key; k != nil && k.Name == "Tab" && len(u.order) > 0 {
+	if k := u.key; u.menu == nil && k != nil && k.Name == "Tab" && len(u.order) > 0 {
 		i := slices.Index(u.order, u.focus)
 		if k.Shift {
 			i = (max(i, 0) - 1 + len(u.order)) % len(u.order)
@@ -48,7 +48,7 @@ func (u *UI) paint(draw func(*UI), w, h int) {
 		if !u.held {
 			u.drag = "" // its part is no longer drawn, or it would have let go itself
 		}
-		u.clicked, u.key, u.paste, u.wheel = false, nil, "", 0
+		u.clicked, u.right, u.key, u.paste, u.wheel = false, false, nil, "", 0
 		if !u.again {
 			break
 		}

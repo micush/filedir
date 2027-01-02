@@ -191,6 +191,13 @@ func (w *Window) Run() {
 						if u.focus != before {
 							dirty = true
 						}
+					case 3:
+						if press {
+							u.right = true
+							if w.draw() != nil {
+								return
+							}
+						}
 					case 2:
 						if press {
 							w.x.send(24, 0, words(w.id, 1, w.utf8, w.target, 0), nil) // the selection

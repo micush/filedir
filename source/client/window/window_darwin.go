@@ -34,6 +34,7 @@ var (
 
 const (
 	leftDown, leftUp, moved, dragged, keyDown, scroll = 1, 2, 5, 6, 10, 22
+	rightDown                                         = 3
 
 	shiftKey, controlKey, optionKey, commandKey = 1 << 17, 1 << 18, 1 << 19, 1 << 20
 )
@@ -223,7 +224,18 @@ func event(e cocoa.ID) bool {
 	case leftDown:
 		at := w.point(e)
 		if at.Y >= 0 && at.Y < w.h && at.X >= 0 && at.X < w.w { // not the title bar or the edges
+			if cocoa.Msg(e, "modifierFlags")&controlKey != 0 { // Control-click is a right-click
+				u.mouse, u.right = at, true
+				w.draw()
+				break
+			}
 			u.mouse, u.down, u.held = at, at, true
+		}
+	case rightDown:
+		at := w.point(e)
+		if at.Y >= 0 && at.Y < w.h && at.X >= 0 && at.X < w.w {
+			u.mouse, u.right = at, true
+			w.draw()
 		}
 	case leftUp:
 		if u.held {

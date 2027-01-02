@@ -54,6 +54,9 @@ type UI struct {
 	down     image.Point // where the button went down
 	held     bool
 	clicked  bool // the button came up in this frame
+	right    bool // the right button was pressed
+	menu     *popup
+	picked   *picked // the line of a menu that was chosen, until its owner asks
 	key      *Key
 	paste    string
 	wheel    int

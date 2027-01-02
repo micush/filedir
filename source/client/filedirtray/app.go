@@ -541,7 +541,10 @@ func real(p string) string {
 }
 
 // unfit says why a directory cannot be synced.
-func (a *app) unfit(dir string) string {
+func (a *app) unfit(dir string) string { return a.unfitBut(dir, nil) }
+
+// unfitBut is unfit for a folder that is being changed: it does not overlap with itself.
+func (a *app) unfitBut(dir string, but *engine.Pair) string {
 	home, _ := os.UserHomeDir()
 	d := real(dir)
 	switch {
@@ -556,6 +559,9 @@ func (a *app) unfit(dir string) string {
 	pairs := slices.Clone(a.pairs)
 	a.mu.Unlock()
 	for _, p := range pairs {
+		if but != nil && p == *but {
+			continue
+		}
 		if other := real(p.Local); within(d, other) || within(other, d) {
 			return p.Local + " is already synced; folders cannot overlap."
 		}
@@ -644,33 +650,6 @@ func (a *app) addFolder(id, sub, dir, exclude string) error {
 		return fmt.Errorf("the settings cannot be saved: %w", err)
 	}
 	a.note("Added " + dir)
-	a.poke()
-	return nil
-}
-
-// setExclude changes what this computer leaves out of a synced folder.
-func (a *app) setExclude(p engine.Pair, exclude string) error {
-	if err := engine.CheckPatterns(exclude); err != nil {
-		return err
-	}
-	resume := a.stopPass()
-	err := a.cfg.Update(func() {
-		list := slices.Clone(a.cfg.Pairs)
-		for i := range list {
-			if list[i] == p {
-				list[i].Exclude = strings.Join(engine.Patterns(exclude), ", ")
-			}
-		}
-		a.cfg.Pairs = list
-	})
-	a.mu.Lock()
-	a.pairs = append([]engine.Pair(nil), a.cfg.Pairs...)
-	a.trouble = ""
-	a.mu.Unlock()
-	resume()
-	if err != nil {
-		return fmt.Errorf("the settings cannot be saved: %w", err)
-	}
 	a.poke()
 	return nil
 }

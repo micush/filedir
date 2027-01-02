@@ -95,6 +95,7 @@ const (
 	wmMouseMove  = 0x0200
 	wmLeftDown   = 0x0201
 	wmLeftUp     = 0x0202
+	wmRightUp    = 0x0205
 	wmWheel      = 0x020a
 	wmMouseLeave = 0x02a3
 	wmDPI        = 0x02e0
@@ -411,6 +412,11 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		if u.focus != before {
 			w.draw()
 		}
+		return 0
+	case wmRightUp:
+		u.mouse = pointOf(lp)
+		u.right = true
+		w.draw()
 		return 0
 	case wmWheel:
 		turned := int16(wp >> 16)
